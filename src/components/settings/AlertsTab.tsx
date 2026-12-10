@@ -131,6 +131,7 @@ export const AlertsTab: React.FC = () => {
                   key={kind}
                   type="button"
                   onClick={() => playAlertCue(kind, settings.soundVolume)}
+                  aria-label={`Preview ${label.toLowerCase()} sound`}
                   className="pressable inline-flex items-center gap-1.5 rounded-md border border-[rgba(255,255,255,0.08)] bg-[#1d1d21] hover:bg-[#27272a] px-3 py-1.5 text-[12px] font-medium text-[#d4d4d8] cursor-pointer"
                 >
                   <Volume2 className="w-3.5 h-3.5 text-[#a1a1aa]" strokeWidth={1.6} />
