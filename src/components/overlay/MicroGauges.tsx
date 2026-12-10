@@ -1,4 +1,4 @@
-import React, { useId, useLayoutEffect, useRef } from "react";
+import React, { useId } from "react";
 
 interface ProgressRingProps {
   runningCount: number;
@@ -195,8 +195,6 @@ interface ActivitySparklineProps {
   strokeColor: string;
 }
 
-const EMPTY_ACTIVITY_SERIES = Array<number>(30).fill(0);
-
 export const ActivitySparkline: React.FC<ActivitySparklineProps> = ({
   series,
   width = 52,
@@ -204,7 +202,7 @@ export const ActivitySparkline: React.FC<ActivitySparklineProps> = ({
   strokeColor,
 }) => {
   const gradId = useId();
-  const values = series.length > 1 ? series : EMPTY_ACTIVITY_SERIES;
+  const values = series.length > 1 ? series : [0, 0, 0, 0, 0, 0];
   const hasActivity = values.some((v) => v > 0);
   const peak = Math.max(4, ...values);
   const padTop = 1;
@@ -220,19 +218,6 @@ export const ActivitySparkline: React.FC<ActivitySparklineProps> = ({
 
   const linePath = `M ${points.join(" L ")}`;
   const midOpacity = hasActivity ? "0.92" : "0.28";
-  const previousPath = useRef(linePath);
-  const animationRef = useRef<SVGAnimateElement>(null);
-
-  useLayoutEffect(() => {
-    const from = previousPath.current;
-    previousPath.current = linePath;
-    const animation = animationRef.current;
-    if (from === linePath || !animation || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-
-    animation.setAttribute("from", from);
-    animation.setAttribute("to", linePath);
-    animation.beginElement();
-  }, [linePath]);
 
   return (
     <svg
@@ -245,8 +230,8 @@ export const ActivitySparkline: React.FC<ActivitySparklineProps> = ({
       <defs>
         <linearGradient id={gradId} x1="0%" y1="0%" x2="100%" y2="0%">
           <stop offset="0%" stopColor={strokeColor} stopOpacity="0" />
-          <stop offset="20%" stopColor={strokeColor} stopOpacity={midOpacity} className="motion-safe:transition-[stop-color,stop-opacity] motion-safe:duration-300" />
-          <stop offset="80%" stopColor={strokeColor} stopOpacity={midOpacity} className="motion-safe:transition-[stop-color,stop-opacity] motion-safe:duration-300" />
+          <stop offset="20%" stopColor={strokeColor} stopOpacity={midOpacity} />
+          <stop offset="80%" stopColor={strokeColor} stopOpacity={midOpacity} />
           <stop offset="100%" stopColor={strokeColor} stopOpacity="0" />
         </linearGradient>
       </defs>
@@ -256,18 +241,8 @@ export const ActivitySparkline: React.FC<ActivitySparklineProps> = ({
         stroke={`url(#${gradId})`}
         strokeWidth={1.25}
         strokeLinecap="round"
-        strokeLinejoin="round"
-      >
-        <animate
-          ref={animationRef}
-          attributeName="d"
-          begin="indefinite"
-          dur="300ms"
-          calcMode="spline"
-          keyTimes="0;1"
-          keySplines="0.25 0.6 0.35 1"
-        />
-      </path>
+        strokeLinejoin="miter"
+      />
     </svg>
   );
 };
