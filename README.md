@@ -53,7 +53,7 @@ Click any part of the HUD to open the **Threads** drawer and jump straight to an
 
 - **RUN:** Active thread count with a segmented ring or bar (one segment per active thread: green = running, amber = waiting on you).
 - **NOW:** Current thread title and elapsed time. Smoothly rotates across all running threads every 5 seconds (hover to pause), with optional horizontal title scrolling.
-- **LIM:** Live quota rings for every provider configured in T3 Code (Antigravity, Claude, Codex, and custom instances). Click any ring to switch between its rolling windows (`5h` / `7d`).
+- **USED / LEFT:** Quota used or remaining for providers that report limits to T3 Code. Choose a mode in **Display → Quota display** and click a gauge to cycle through its reported quota windows.
 - **ACT:** Live 2.5-minute activity waveform and actions per minute (`/m`).
 - **VM:** One status dot per connected cloud VM or linked T3 machine: green = connected, pulsing teal = running a thread, yellow = issue or waiting, red = offline/error.
 - **WAIT** *(optional):* Off by default to keep the pill uncluttered; enable it in **Display** settings if you want a dedicated approval counter.

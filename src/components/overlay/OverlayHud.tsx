@@ -12,7 +12,14 @@ import {
   type TaskbarMetrics,
   type ThreadSummary,
 } from "@/lib/types";
-import { cn, formatElapsed, formatQuotaWindow, providerQuotaPercent } from "@/lib/utils";
+import {
+  cn,
+  formatElapsed,
+  formatProviderRateLimit,
+  formatQuotaPercent,
+  formatQuotaWindow,
+  providerQuotaPercent,
+} from "@/lib/utils";
 
 interface OverlayHudProps {
   snapshot: MonitorSnapshot;
@@ -189,7 +196,7 @@ export const OverlayHud: React.FC<OverlayHudProps> = ({
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [tickerIndex, setTickerIndex] = useState(0);
   const [tickerPaused, setTickerPaused] = useState(false);
-  const [limitWindowIdx, setLimitWindowIdx] = useState<Record<string, number>>({});
+  const [limitWindowIds, setLimitWindowIds] = useState<Record<string, string>>({});
   const [hoveredLimitId, setHoveredLimitId] = useState<string | null>(null);
   const [popoverTab, setPopoverTab] = useState<PopoverTab>("all");
   const effectiveGaugeStyle = settings.gaugeStyle === "bar" ? "bar" : "ring";
@@ -331,13 +338,13 @@ export const OverlayHud: React.FC<OverlayHudProps> = ({
   const handleCycleProviderWindow = (
     e: React.MouseEvent,
     providerId: string,
-    windowCount: number,
+    nextWindowId: string | undefined,
   ) => {
     e.stopPropagation();
-    if (windowCount <= 1) return;
-    setLimitWindowIdx((prev) => ({
+    if (!nextWindowId) return;
+    setLimitWindowIds((prev) => ({
       ...prev,
-      [providerId]: ((prev[providerId] ?? 0) + 1) % windowCount,
+      [providerId]: nextWindowId,
     }));
   };
 
@@ -386,11 +393,11 @@ export const OverlayHud: React.FC<OverlayHudProps> = ({
 
   const maxVisibleLimits = compact ? 4 : 5;
   const visibleProviderLimits = providerLimits.slice(0, maxVisibleLimits);
+  const activeWindowIndex = (provider: ProviderLimitSummary) =>
+    Math.max(0, provider.windows.findIndex((window) => window.id === limitWindowIds[provider.id]));
   const anyVisibleLimitExhausted = visibleProviderLimits.some((prov) => {
-    const winCount = prov.windows.length;
-    const activeIdx = winCount > 0 ? (limitWindowIdx[prov.id] ?? 0) % winCount : 0;
-    const activeWin = prov.windows[activeIdx];
-    return activeWin != null && activeWin.isExact && Math.round(activeWin.usedPercent) >= 100;
+    const activeWin = prov.windows[activeWindowIndex(prov)];
+    return Boolean(prov.rateLimitResetsAt) || (activeWin?.isExact && activeWin.usedPercent >= 100);
   });
 
   const hudCapsule = (
@@ -632,13 +639,13 @@ export const OverlayHud: React.FC<OverlayHudProps> = ({
           >
             {visibleProviderLimits.map((prov) => {
               const winCount = prov.windows.length;
-              const activeIdx = winCount > 0 ? (limitWindowIdx[prov.id] ?? 0) % winCount : 0;
+              const activeIdx = activeWindowIndex(prov);
               const activeWin = prov.windows[activeIdx];
               if (!activeWin) return null;
               const nextWin = winCount > 1 ? prov.windows[(activeIdx + 1) % winCount] : null;
               const percent = providerQuotaPercent(activeWin, quotaMode);
-              const isExhausted = activeWin.isExact && Math.round(activeWin.usedPercent) >= 100;
-              const isHigh = activeWin.isExact && activeWin.usedPercent >= 90;
+              const isExhausted = activeWin.isExact && activeWin.usedPercent >= 100;
+              const isHigh = Boolean(prov.rateLimitResetsAt) || (activeWin.isExact && activeWin.usedPercent >= 90);
               const isHovered = hoveredLimitId === prov.id;
               const ringColor = activeWin.isExact
                 ? getLimitRingColor(prov, activeWin.usedPercent)
@@ -647,10 +654,11 @@ export const OverlayHud: React.FC<OverlayHudProps> = ({
               const shared = prov.sharedWindows ?? [];
               const sharedSummary = shared.map((win) => {
                 const value = providerQuotaPercent(win, quotaMode);
-                return `${win.label} ${value === null ? "—" : `${value}%`}`;
+                return `${win.label} ${formatQuotaPercent(value)}`;
               });
               const tip = [
                 `${prov.label} · ${poolTag}${activeWin.label}`,
+                formatProviderRateLimit(prov.rateLimitResetsAt),
                 formatQuotaWindow(activeWin, quotaMode),
                 sharedSummary.length > 0
                   ? `${shared.find((w) => w.pool)?.pool ?? "Shared pool"} (${quotaMode === "remaining" ? "remaining" : "used"}) · ${sharedSummary.join(" · ")}`
@@ -664,7 +672,7 @@ export const OverlayHud: React.FC<OverlayHudProps> = ({
                 <button
                   key={prov.id}
                   type="button"
-                  onClick={(e) => handleCycleProviderWindow(e, prov.id, winCount)}
+                  onClick={(e) => handleCycleProviderWindow(e, prov.id, nextWin?.id)}
                   onMouseEnter={() => setHoveredLimitId(prov.id)}
                   onMouseLeave={() =>
                     setHoveredLimitId((cur) => (cur === prov.id ? null : cur))
@@ -701,7 +709,7 @@ export const OverlayHud: React.FC<OverlayHudProps> = ({
                     {prov.shortLabel}
                   </span>
                   <span
-                    className="tabular-nums leading-none text-left"
+                    className={cn("tabular-nums leading-none text-left", !isHovered && "max-w-[7ch] truncate")}
                     style={{
                       fontSize: Math.max(9, valueSize - 3),
                       fontFamily: pillFontFamily,
@@ -715,11 +723,7 @@ export const OverlayHud: React.FC<OverlayHudProps> = ({
                         : textMuted,
                     }}
                   >
-                    {isHovered
-                      ? percent !== null
-                        ? `${percent}%`
-                        : "—"
-                      : activeWin.label}
+                    {isHovered ? formatQuotaPercent(percent) : activeWin.label}
                   </span>
                 </button>
               );

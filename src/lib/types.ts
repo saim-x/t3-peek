@@ -99,6 +99,7 @@ export interface ProviderLimitSummary {
   shortLabel: string;
   accentColor: string;
   quotaReached: boolean;
+  rateLimitResetsAt?: string;
   windows: ProviderLimitWindow[];
   sharedWindows?: ProviderLimitWindow[];
 }

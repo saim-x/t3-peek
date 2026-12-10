@@ -68,8 +68,22 @@ export function providerQuotaPercent(
   mode: ProviderQuotaMode,
 ): number | null {
   if (!window.isExact || !Number.isFinite(window.usedPercent)) return null;
-  const used = Math.round(Math.max(0, Math.min(100, window.usedPercent)));
-  return mode === "remaining" ? 100 - used : used;
+  const used = Math.max(0, Math.min(100, window.usedPercent));
+  if (used < 0.1 || used > 99.9) return mode === "remaining" ? 100 - used : used;
+  const tenths = Math.round(used * 10);
+  return (mode === "remaining" ? 1000 - tenths : tenths) / 10;
+}
+
+export function formatQuotaPercent(percent: number | null): string {
+  if (percent === null) return "—";
+  if (percent > 0 && percent < 0.1) return "<0.1%";
+  if (percent > 99.9 && percent < 100) return ">99.9%";
+  return `${percent}%`;
+}
+
+export function formatProviderRateLimit(resetsAt?: string, nowMs = Date.now()): string | null {
+  const countdown = formatResetCountdown(resetsAt ?? null, nowMs);
+  return countdown ? `Provider rate limited · resets in ${countdown}` : null;
 }
 
 export function formatQuotaWindow(
@@ -81,8 +95,8 @@ export function formatQuotaWindow(
   if (percent === null) return window.detail || "No live quota data yet";
   const reset = formatResetCountdown(window.resetsAt, nowMs);
   return [
-    `${percent}% ${mode === "remaining" ? "remaining" : "used"}`,
+    window.detail,
+    `${formatQuotaPercent(percent)} ${mode === "remaining" ? "remaining" : "used"}`,
     reset && `Resets in ${reset}`,
-    window.detail && `Usage details: ${window.detail}`,
   ].filter(Boolean).join("\n");
 }

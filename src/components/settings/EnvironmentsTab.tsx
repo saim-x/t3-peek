@@ -4,7 +4,14 @@ import { LimitRing } from "@/components/overlay/MicroGauges";
 import { SettingRow, SettingsGroup, ToggleSwitch } from "@/components/ui/Controls";
 import { discoverLinkedEnvironmentsIpc, testRemoteVmIpc } from "@/lib/tauri";
 import type { RemoteTestResult, RemoteVmConfig } from "@/lib/types";
-import { cn, formatQuotaWindow, formatResetCountdown, providerQuotaPercent } from "@/lib/utils";
+import {
+  cn,
+  formatProviderRateLimit,
+  formatQuotaPercent,
+  formatQuotaWindow,
+  formatResetCountdown,
+  providerQuotaPercent,
+} from "@/lib/utils";
 import { useMonitorStore } from "@/stores/monitor-store";
 
 export const EnvironmentsTab: React.FC = () => {
@@ -144,7 +151,8 @@ export const EnvironmentsTab: React.FC = () => {
               })
               .filter(Boolean)
               .join(" · ");
-            const subtitle = resetSummary
+            const rateLimit = formatProviderRateLimit(prov.rateLimitResetsAt);
+            const subtitle = rateLimit ?? (resetSummary
               ? poolName
                 ? `${poolName} · ${resetSummary}`
                 : resetSummary
@@ -152,7 +160,7 @@ export const EnvironmentsTab: React.FC = () => {
                 ? prov.windows[0]?.detail ?? "No live limit data yet"
                 : poolName
                   ? `${poolName} · Individual quota`
-                  : "Individual provider quota";
+                  : "Individual provider quota");
             const shared = prov.sharedWindows ?? [];
             const sharedPoolName =
               shared.find((w) => w.pool)?.pool ?? "Shared pool";
@@ -183,7 +191,7 @@ export const EnvironmentsTab: React.FC = () => {
                   <div className="flex items-center flex-wrap justify-end gap-x-3.5 gap-y-1.5 max-w-[300px] shrink-0">
                     {prov.windows.map((win) => {
                       const percent = providerQuotaPercent(win, quotaMode);
-                      const used = Math.round(win.usedPercent);
+                      const used = win.usedPercent;
                       const ringColor = !win.isExact
                         ? "rgba(255,255,255,0.12)"
                         : used >= 90
@@ -195,7 +203,7 @@ export const EnvironmentsTab: React.FC = () => {
                         <div
                           key={win.id}
                           title={formatQuotaWindow(win, quotaMode)}
-                          className="flex items-center gap-1.5"
+                          className="flex min-w-0 max-w-full items-center gap-1.5"
                         >
                           <LimitRing
                             percent={percent ?? 0}
@@ -204,11 +212,11 @@ export const EnvironmentsTab: React.FC = () => {
                             strokeColor={ringColor}
                             trackColor="rgba(255,255,255,0.12)"
                           />
-                          <span className="font-mono-num text-[11.5px] text-[#a1a1aa]">
+                          <span className="font-mono-num truncate text-[11.5px] text-[#a1a1aa]">
                             {win.label}
                           </span>
-                          <span className="font-mono-num text-[12px] font-medium text-[#f4f4f5]">
-                            {percent === null ? "—" : `${percent}%`}
+                          <span className="font-mono-num shrink-0 text-[12px] font-medium text-[#f4f4f5]">
+                            {formatQuotaPercent(percent)}
                           </span>
                         </div>
                       );
@@ -219,10 +227,10 @@ export const EnvironmentsTab: React.FC = () => {
                 {shared.length > 0 && (
                   <div className="flex items-center justify-between gap-3 rounded-lg bg-[#141417] border border-[rgba(255,255,255,0.05)] px-3 py-1.5 text-[11.5px]">
                     <span className="text-[#a1a1aa] truncate">{sharedPoolName}</span>
-                    <div className="flex items-center gap-3 shrink-0 font-mono-num">
+                    <div className="font-mono-num flex min-w-0 flex-wrap justify-end gap-x-3 gap-y-1">
                       {shared.map((sw) => {
                         const percent = providerQuotaPercent(sw, quotaMode);
-                        const used = sw.isExact ? Math.round(sw.usedPercent) : 0;
+                        const used = sw.isExact ? sw.usedPercent : 0;
                         return (
                           <span
                             key={sw.id}
@@ -236,7 +244,7 @@ export const EnvironmentsTab: React.FC = () => {
                             )}
                           >
                             <span className="text-[#71717a]">{sw.label}</span>{" "}
-                            {percent === null ? "—" : `${percent}%`}
+                            {formatQuotaPercent(percent)}
                           </span>
                         );
                       })}

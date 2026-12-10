@@ -69,6 +69,8 @@ pub struct ProviderLimitSummary {
     pub short_label: String,
     pub accent_color: String,
     pub quota_reached: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_limit_resets_at: Option<String>,
     pub windows: Vec<ProviderLimitWindow>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shared_windows: Vec<ProviderLimitWindow>,

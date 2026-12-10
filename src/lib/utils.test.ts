@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   compactModelName,
   formatElapsed,
+  formatQuotaPercent,
   formatRelativeTime,
   formatResetCountdown,
   providerQuotaPercent,
@@ -60,13 +61,20 @@ describe("formatResetCountdown", () => {
 describe("providerQuotaPercent", () => {
   it("shows complementary percentages for a reported quota window", () => {
     const window = { isExact: true, usedPercent: 37.5 };
-    expect(providerQuotaPercent(window, "usage")).toBe(38);
-    expect(providerQuotaPercent(window, "remaining")).toBe(62);
+    expect(providerQuotaPercent(window, "usage")).toBe(37.5);
+    expect(providerQuotaPercent(window, "remaining")).toBe(62.5);
   });
 
   it("distinguishes an unused quota from an exhausted quota and missing data", () => {
     expect(providerQuotaPercent({ isExact: true, usedPercent: 0 }, "remaining")).toBe(100);
     expect(providerQuotaPercent({ isExact: true, usedPercent: 100 }, "remaining")).toBe(0);
     expect(providerQuotaPercent({ isExact: false, usedPercent: 0 }, "remaining")).toBeNull();
+  });
+
+  it("does not round a nearly exhausted allowance to an empty one", () => {
+    const window = { isExact: true, usedPercent: 99.96 };
+    expect(formatQuotaPercent(providerQuotaPercent(window, "usage"))).toBe(">99.9%");
+    expect(formatQuotaPercent(providerQuotaPercent(window, "remaining"))).toBe("<0.1%");
+    expect(formatQuotaPercent(null)).toBe("—");
   });
 });
