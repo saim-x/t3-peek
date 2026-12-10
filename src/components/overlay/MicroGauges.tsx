@@ -248,7 +248,7 @@ export const ActivitySparkline: React.FC<ActivitySparklineProps> = ({
 };
 
 interface LimitRingProps {
-  usedPercent: number;
+  percent: number;
   exhausted?: boolean;
   size?: number;
   strokeColor: string;
@@ -256,20 +256,18 @@ interface LimitRingProps {
 }
 
 export const LimitRing: React.FC<LimitRingProps> = ({
-  usedPercent,
+  percent,
   exhausted = false,
   size = 15,
   strokeColor,
   trackColor,
 }) => {
-  const pct = Math.max(0, Math.min(100, usedPercent));
-  const isExhausted = exhausted || pct >= 100;
+  const pct = Math.max(0, Math.min(100, percent));
   const strokeWidth = Math.max(1.9, size * 0.145);
   const radius = (size - strokeWidth) / 2;
   const circumference = 2 * Math.PI * radius;
 
-  // 100% / Exhausted: distinctive coral-red depleted-bolt badge so it never looks like 0%
-  if (isExhausted) {
+  if (exhausted) {
     return (
       <svg
         width={size}
@@ -304,7 +302,7 @@ export const LimitRing: React.FC<LimitRingProps> = ({
     );
   }
 
-  // 0%: crisp dashed hollow ring — clearly empty / unused
+  // A dashed ring marks an empty gauge.
   if (pct <= 0) {
     return (
       <svg
@@ -328,8 +326,7 @@ export const LimitRing: React.FC<LimitRingProps> = ({
     );
   }
 
-  // 1%..99%: smooth colored progress arc capped cleanly below full loop
-  const visualRatio = Math.max(0.08, Math.min(0.94, pct / 100));
+  const visualRatio = pct === 100 ? 1 : Math.max(0.08, Math.min(0.94, pct / 100));
   const dashOffset = circumference * (1 - visualRatio);
 
   return (
@@ -367,7 +364,7 @@ export const LimitRing: React.FC<LimitRingProps> = ({
 };
 
 interface LimitBarProps {
-  usedPercent: number;
+  percent: number;
   exhausted?: boolean;
   width?: number;
   height?: number;
@@ -376,17 +373,16 @@ interface LimitBarProps {
 }
 
 export const LimitBar: React.FC<LimitBarProps> = ({
-  usedPercent,
+  percent,
   exhausted = false,
   width = 22,
   height = 5,
   fillColor,
   trackColor,
 }) => {
-  const pct = Math.max(0, Math.min(100, usedPercent));
-  const isExhausted = exhausted || pct >= 100;
+  const pct = Math.max(0, Math.min(100, percent));
 
-  if (isExhausted) {
+  if (exhausted) {
     return (
       <span className="inline-flex items-center gap-1 shrink-0" aria-hidden="true">
         <svg width={13} height={13} viewBox="0 0 16 16" className="shrink-0">
@@ -427,7 +423,7 @@ export const LimitBar: React.FC<LimitBarProps> = ({
     );
   }
 
-  const visualPct = Math.max(12, Math.min(96, Math.round(pct)));
+  const visualPct = pct === 100 ? 100 : Math.max(12, Math.min(96, Math.round(pct)));
   return (
     <div
       className="shrink-0 overflow-hidden rounded-full"

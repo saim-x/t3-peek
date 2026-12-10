@@ -79,6 +79,8 @@ export interface EnvironmentSummary {
   lastError: string | null;
 }
 
+export type ProviderQuotaMode = "usage" | "remaining";
+
 export interface ProviderLimitWindow {
   id: string;
   label: string;
@@ -159,6 +161,7 @@ export interface MonitorSettings {
   showSparklinePill: boolean;
   showRemoteBadge: boolean;
   showProviderLimits: boolean;
+  providerQuotaMode: ProviderQuotaMode;
   pollingIntervalMs: number;
   t3DataDirOverride: string | null;
   includeLinkedEnvironments: boolean;
@@ -230,6 +233,7 @@ export const DEFAULT_SETTINGS: MonitorSettings = {
   showSparklinePill: true,
   showRemoteBadge: true,
   showProviderLimits: true,
+  providerQuotaMode: "usage",
   pollingIntervalMs: 1000,
   t3DataDirOverride: null,
   includeLinkedEnvironments: true,

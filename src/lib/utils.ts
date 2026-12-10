@@ -1,5 +1,6 @@
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
+import type { ProviderLimitWindow, ProviderQuotaMode } from "./types";
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -60,4 +61,28 @@ export function formatResetCountdown(isoDate: string | null, nowMs = Date.now())
   if (days > 0) return `${days}d ${hours}h`;
   if (hours > 0) return `${hours}h ${mins}m`;
   return `${Math.max(1, mins)}m`;
+}
+
+export function providerQuotaPercent(
+  window: Pick<ProviderLimitWindow, "isExact" | "usedPercent">,
+  mode: ProviderQuotaMode,
+): number | null {
+  if (!window.isExact || !Number.isFinite(window.usedPercent)) return null;
+  const used = Math.round(Math.max(0, Math.min(100, window.usedPercent)));
+  return mode === "remaining" ? 100 - used : used;
+}
+
+export function formatQuotaWindow(
+  window: ProviderLimitWindow,
+  mode: ProviderQuotaMode,
+  nowMs = Date.now(),
+): string {
+  const percent = providerQuotaPercent(window, mode);
+  if (percent === null) return window.detail || "No live quota data yet";
+  const reset = formatResetCountdown(window.resetsAt, nowMs);
+  return [
+    `${percent}% ${mode === "remaining" ? "remaining" : "used"}`,
+    reset && `Resets in ${reset}`,
+    window.detail && `Usage details: ${window.detail}`,
+  ].filter(Boolean).join("\n");
 }

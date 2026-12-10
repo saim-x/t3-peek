@@ -163,6 +163,14 @@ pub enum GaugeStyle {
     Minimal,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ProviderQuotaMode {
+    #[default]
+    Usage,
+    Remaining,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum HudPreset {
@@ -275,6 +283,8 @@ pub struct MonitorSettings {
     pub show_remote_badge: bool,
     #[serde(default = "default_true")]
     pub show_provider_limits: bool,
+    #[serde(default)]
+    pub provider_quota_mode: ProviderQuotaMode,
     pub polling_interval_ms: u64,
     pub t3_data_dir_override: Option<String>,
     pub include_linked_environments: bool,
@@ -319,6 +329,7 @@ impl Default for MonitorSettings {
             show_sparkline_pill: true,
             show_remote_badge: true,
             show_provider_limits: true,
+            provider_quota_mode: ProviderQuotaMode::default(),
             polling_interval_ms: 1000,
             t3_data_dir_override: None,
             include_linked_environments: true,

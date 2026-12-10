@@ -85,16 +85,43 @@ export const MetricsTab: React.FC = () => {
           }
         />
         <SettingRow
-          label="Provider limits"
-          hint="Click a ring to switch 5h / 7d"
+          label="Provider quota"
+          hint="Click a gauge to switch time windows"
           control={
             <ToggleSwitch
               checked={settings.showProviderLimits}
               onCheckedChange={(v) =>
                 void updateSettings({ showProviderLimits: v, hudPreset: "custom" })
               }
-              ariaLabel="Toggle provider limit rings"
+              ariaLabel="Show provider quota on the HUD"
             />
+          }
+        />
+        <SettingRow
+          label="Quota display"
+          hint="Applies to the HUD and provider details"
+          control={
+            <fieldset className="inline-flex gap-0.5 rounded-lg border border-white/10 bg-[#1c1c1f] p-0.5">
+              <legend className="sr-only">Quota display</legend>
+              {([
+                ["usage", "Usage"],
+                ["remaining", "Remaining"],
+              ] as const).map(([mode, label]) => (
+                <label key={mode} className="cursor-pointer">
+                  <input
+                    type="radio"
+                    name="provider-quota-mode"
+                    value={mode}
+                    checked={settings.providerQuotaMode === mode}
+                    onChange={() => void updateSettings({ providerQuotaMode: mode })}
+                    className="peer sr-only"
+                  />
+                  <span className="block rounded-md px-2.5 py-1 text-[12px] font-medium text-[#a1a1aa] hover:text-[#f4f4f5] peer-checked:bg-[#2e2f34] peer-checked:text-[#f4f4f5] peer-focus-visible:ring-2 peer-focus-visible:ring-white/40">
+                    {label}
+                  </span>
+                </label>
+              ))}
+            </fieldset>
           }
         />
         <SettingRow

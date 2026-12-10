@@ -12,7 +12,7 @@ import {
   type TaskbarMetrics,
   type ThreadSummary,
 } from "@/lib/types";
-import { cn, formatElapsed } from "@/lib/utils";
+import { cn, formatElapsed, formatQuotaWindow, providerQuotaPercent } from "@/lib/utils";
 
 interface OverlayHudProps {
   snapshot: MonitorSnapshot;
@@ -255,6 +255,8 @@ export const OverlayHud: React.FC<OverlayHudProps> = ({
     !(autoFit && isIdle && !previewMode);
 
   const providerLimits = snapshot.providerLimits ?? [];
+  const quotaMode = settings.providerQuotaMode;
+  const quotaLabel = quotaMode === "remaining" ? "LEFT" : "USED";
   const showLimitsPill =
     settings.showProviderLimits &&
     providerLimits.length > 0 &&
@@ -608,10 +610,9 @@ export const OverlayHud: React.FC<OverlayHudProps> = ({
         </HudPill>
       )}
 
-      {/* LIM — Interactive Provider Limit Rings / Bars (individual quota; click ring to toggle 5h / 7d, click LIM for full breakdown) */}
       {showLimitsPill && (
         <HudPill
-          label="LIM"
+          label={quotaLabel}
           horizontal={isHorizontal}
           compact={compact}
           ultraCompact={ultraCompact}
@@ -621,7 +622,7 @@ export const OverlayHud: React.FC<OverlayHudProps> = ({
           fontFamily={pillFontFamily}
           highlight={anyVisibleLimitExhausted ? "rose" : "none"}
           onClick={() => openPopoverTab("limits")}
-          title="Individual provider limits — hover for %, click a ring to toggle 5h / 7d, click LIM for full breakdown"
+          title={`Provider quota ${quotaMode === "remaining" ? "remaining" : "used"} · Click a gauge to switch time windows · Click ${quotaLabel} for details`}
         >
           <div
             className={cn(
@@ -635,28 +636,25 @@ export const OverlayHud: React.FC<OverlayHudProps> = ({
               const activeWin = prov.windows[activeIdx];
               if (!activeWin) return null;
               const nextWin = winCount > 1 ? prov.windows[(activeIdx + 1) % winCount] : null;
-              const pctRounded = Math.round(activeWin.usedPercent);
-              const isExhausted = activeWin.isExact && pctRounded >= 100;
+              const percent = providerQuotaPercent(activeWin, quotaMode);
+              const isExhausted = activeWin.isExact && Math.round(activeWin.usedPercent) >= 100;
               const isHigh = activeWin.isExact && activeWin.usedPercent >= 90;
               const isHovered = hoveredLimitId === prov.id;
               const ringColor = activeWin.isExact
                 ? getLimitRingColor(prov, activeWin.usedPercent)
                 : trackColor;
               const poolTag = activeWin.pool ? `${activeWin.pool} · ` : "";
-              const sharedSummary =
-                prov.sharedWindows && prov.sharedWindows.length > 0
-                  ? `${prov.sharedWindows.find((w) => w.pool)?.pool ?? "Shared"}: ${prov.sharedWindows
-                      .map((sw) => `${sw.label} ${Math.round(sw.usedPercent)}%`)
-                      .join(" · ")}`
-                  : "";
+              const shared = prov.sharedWindows ?? [];
+              const sharedSummary = shared.map((win) => {
+                const value = providerQuotaPercent(win, quotaMode);
+                return `${win.label} ${value === null ? "—" : `${value}%`}`;
+              });
               const tip = [
-                `${prov.label} · ${poolTag}${activeWin.label} · ${
-                  activeWin.isExact
-                    ? `${pctRounded}%${isExhausted ? " (exhausted)" : " used"}`
-                    : "no live data yet"
-                }`,
-                activeWin.detail,
-                sharedSummary,
+                `${prov.label} · ${poolTag}${activeWin.label}`,
+                formatQuotaWindow(activeWin, quotaMode),
+                sharedSummary.length > 0
+                  ? `${shared.find((w) => w.pool)?.pool ?? "Shared pool"} (${quotaMode === "remaining" ? "remaining" : "used"}) · ${sharedSummary.join(" · ")}`
+                  : "",
                 nextWin ? `Click to switch to ${nextWin.label}` : "",
               ]
                 .filter(Boolean)
@@ -676,7 +674,7 @@ export const OverlayHud: React.FC<OverlayHudProps> = ({
                 >
                   {effectiveGaugeStyle === "ring" ? (
                     <LimitRing
-                      usedPercent={activeWin.isExact ? activeWin.usedPercent : 0}
+                      percent={percent ?? 0}
                       exhausted={isExhausted}
                       size={Math.max(13, Math.round(valueSize * 1.12))}
                       strokeColor={ringColor}
@@ -684,7 +682,7 @@ export const OverlayHud: React.FC<OverlayHudProps> = ({
                     />
                   ) : (
                     <LimitBar
-                      usedPercent={activeWin.isExact ? activeWin.usedPercent : 0}
+                      percent={percent ?? 0}
                       exhausted={isExhausted}
                       width={ultraCompact ? 16 : compact ? 18 : 22}
                       height={5}
@@ -718,8 +716,8 @@ export const OverlayHud: React.FC<OverlayHudProps> = ({
                     }}
                   >
                     {isHovered
-                      ? activeWin.isExact
-                        ? `${pctRounded}%`
+                      ? percent !== null
+                        ? `${percent}%`
                         : "—"
                       : activeWin.label}
                   </span>

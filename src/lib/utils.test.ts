@@ -4,6 +4,7 @@ import {
   formatElapsed,
   formatRelativeTime,
   formatResetCountdown,
+  providerQuotaPercent,
   truncateLabel,
 } from "./utils";
 
@@ -53,5 +54,19 @@ describe("formatResetCountdown", () => {
     expect(formatResetCountdown("2026-12-11T06:26:20.000Z", now)).toBe("4d 21h");
     expect(formatResetCountdown("2026-12-06T09:00:00.000Z", now)).toBeNull();
     expect(formatResetCountdown(null, now)).toBeNull();
+  });
+});
+
+describe("providerQuotaPercent", () => {
+  it("shows complementary percentages for a reported quota window", () => {
+    const window = { isExact: true, usedPercent: 37.5 };
+    expect(providerQuotaPercent(window, "usage")).toBe(38);
+    expect(providerQuotaPercent(window, "remaining")).toBe(62);
+  });
+
+  it("distinguishes an unused quota from an exhausted quota and missing data", () => {
+    expect(providerQuotaPercent({ isExact: true, usedPercent: 0 }, "remaining")).toBe(100);
+    expect(providerQuotaPercent({ isExact: true, usedPercent: 100 }, "remaining")).toBe(0);
+    expect(providerQuotaPercent({ isExact: false, usedPercent: 0 }, "remaining")).toBeNull();
   });
 });

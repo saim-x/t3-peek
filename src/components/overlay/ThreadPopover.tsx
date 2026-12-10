@@ -16,8 +16,10 @@ import {
   cn,
   compactModelName,
   formatElapsed,
+  formatQuotaWindow,
   formatRelativeTime,
   formatResetCountdown,
+  providerQuotaPercent,
   truncateLabel,
 } from "@/lib/utils";
 import { useMonitorStore } from "@/stores/monitor-store";
@@ -76,6 +78,7 @@ export const ThreadPopover: React.FC<ThreadPopoverProps> = ({
 
   const providerLimits = snapshot.providerLimits ?? [];
   const hasLimits = providerLimits.length > 0;
+  const quotaMode = settings.providerQuotaMode;
 
   const remoteEnvs = useMemo(
     () => snapshot.environments.filter((e) => e.kind !== "local"),
@@ -199,7 +202,7 @@ export const ThreadPopover: React.FC<ThreadPopoverProps> = ({
             ["all", "All"],
             ["active", `Active (${activeThreads.length})`],
             ["waiting", `Waiting (${waitingThreads.length})`],
-            ...(hasLimits ? [["limits", "Limits"]] : []),
+            ...(hasLimits ? [["limits", quotaMode === "remaining" ? "Remaining" : "Usage"]] : []),
             ...(hasRemote ? [["cloud", "Cloud"]] : []),
           ] as [PopoverTab, string][]
         ).map(([key, label]) => {
@@ -268,23 +271,24 @@ export const ThreadPopover: React.FC<ThreadPopoverProps> = ({
 
                       <div className="flex items-center gap-3 shrink-0">
                         {prov.windows.map((win) => {
-                          const pct = Math.round(win.usedPercent);
+                          const percent = providerQuotaPercent(win, quotaMode);
+                          const used = Math.round(win.usedPercent);
                           const ringColor = !win.isExact
                             ? trackColor
-                            : pct >= 90
+                            : used >= 90
                               ? "#ef4444"
-                              : pct >= 70
+                              : used >= 70
                                 ? "#eab308"
                                 : prov.accentColor;
                           return (
                             <div
                               key={win.id}
-                              title={win.detail}
+                              title={formatQuotaWindow(win, quotaMode, nowMs)}
                               className="flex items-center gap-1.5"
                             >
                               <LimitRing
-                                usedPercent={win.isExact ? win.usedPercent : 0}
-                                exhausted={win.isExact && pct >= 100}
+                                percent={percent ?? 0}
+                                exhausted={win.isExact && used >= 100}
                                 size={14}
                                 strokeColor={ringColor}
                                 trackColor={trackColor}
@@ -299,12 +303,12 @@ export const ThreadPopover: React.FC<ThreadPopoverProps> = ({
                                 className="font-mono-num text-[11.5px] font-medium"
                                 style={{
                                   color:
-                                    win.isExact && pct >= 90
+                                    win.isExact && used >= 90
                                       ? "#ef4444"
                                       : textPrimary,
                                 }}
                               >
-                                {win.isExact ? `${pct}%` : "—"}
+                                {percent === null ? "—" : `${percent}%`}
                               </span>
                             </div>
                           );
@@ -333,21 +337,17 @@ export const ThreadPopover: React.FC<ThreadPopoverProps> = ({
                         </span>
                         <div className="flex items-center gap-2.5 shrink-0 font-mono-num">
                           {shared.map((sw) => {
-                            const pct = Math.round(sw.usedPercent);
-                            const cd = formatResetCountdown(sw.resetsAt, nowMs);
+                            const percent = providerQuotaPercent(sw, quotaMode);
+                            const used = sw.isExact ? Math.round(sw.usedPercent) : 0;
                             return (
                               <span
                                 key={sw.id}
-                                title={
-                                  cd
-                                    ? `${sw.detail} (resets in ${cd})`
-                                    : sw.detail
-                                }
+                                title={formatQuotaWindow(sw, quotaMode, nowMs)}
                                 style={{
                                   color:
-                                    pct >= 90
+                                    used >= 90
                                       ? "#ef4444"
-                                      : pct >= 70
+                                      : used >= 70
                                         ? dark
                                           ? "#facc15"
                                           : "#b45309"
@@ -355,7 +355,7 @@ export const ThreadPopover: React.FC<ThreadPopoverProps> = ({
                                 }}
                               >
                                 <span style={{ color: textMuted }}>{sw.label}</span>{" "}
-                                {sw.isExact ? `${pct}%` : "—"}
+                                {percent === null ? "—" : `${percent}%`}
                               </span>
                             );
                           })}

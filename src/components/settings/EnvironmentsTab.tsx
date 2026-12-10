@@ -4,11 +4,12 @@ import { LimitRing } from "@/components/overlay/MicroGauges";
 import { SettingRow, SettingsGroup, ToggleSwitch } from "@/components/ui/Controls";
 import { discoverLinkedEnvironmentsIpc, testRemoteVmIpc } from "@/lib/tauri";
 import type { RemoteTestResult, RemoteVmConfig } from "@/lib/types";
-import { cn, formatResetCountdown } from "@/lib/utils";
+import { cn, formatQuotaWindow, formatResetCountdown, providerQuotaPercent } from "@/lib/utils";
 import { useMonitorStore } from "@/stores/monitor-store";
 
 export const EnvironmentsTab: React.FC = () => {
   const settings = useMonitorStore((s) => s.settings);
+  const quotaMode = settings.providerQuotaMode;
   const snapshot = useMonitorStore((s) => s.snapshot);
   const updateSettings = useMonitorStore((s) => s.updateSettings);
 
@@ -126,7 +127,14 @@ export const EnvironmentsTab: React.FC = () => {
 
       {/* Configured T3 Code Providers & Rolling Limits */}
       {snapshot.providerLimits && snapshot.providerLimits.length > 0 && (
-        <SettingsGroup title="Configured providers">
+        <SettingsGroup
+          title="Configured providers"
+          action={
+            <span className="text-[11.5px] text-[#a1a1aa]">
+              {quotaMode === "remaining" ? "Quota remaining" : "Quota used"}
+            </span>
+          }
+        >
           {snapshot.providerLimits.map((prov) => {
             const poolName = prov.windows.find((w) => w.pool)?.pool;
             const resetSummary = prov.windows
@@ -174,23 +182,24 @@ export const EnvironmentsTab: React.FC = () => {
 
                   <div className="flex items-center flex-wrap justify-end gap-x-3.5 gap-y-1.5 max-w-[300px] shrink-0">
                     {prov.windows.map((win) => {
-                      const pct = Math.round(win.usedPercent);
+                      const percent = providerQuotaPercent(win, quotaMode);
+                      const used = Math.round(win.usedPercent);
                       const ringColor = !win.isExact
                         ? "rgba(255,255,255,0.12)"
-                        : pct >= 90
+                        : used >= 90
                           ? "#ef4444"
-                          : pct >= 70
+                          : used >= 70
                             ? "#eab308"
                             : prov.accentColor;
                       return (
                         <div
                           key={win.id}
-                          title={win.detail}
+                          title={formatQuotaWindow(win, quotaMode)}
                           className="flex items-center gap-1.5"
                         >
                           <LimitRing
-                            usedPercent={win.isExact ? win.usedPercent : 0}
-                            exhausted={win.isExact && pct >= 100}
+                            percent={percent ?? 0}
+                            exhausted={win.isExact && used >= 100}
                             size={16}
                             strokeColor={ringColor}
                             trackColor="rgba(255,255,255,0.12)"
@@ -199,7 +208,7 @@ export const EnvironmentsTab: React.FC = () => {
                             {win.label}
                           </span>
                           <span className="font-mono-num text-[12px] font-medium text-[#f4f4f5]">
-                            {win.isExact ? `${pct}%` : "—"}
+                            {percent === null ? "—" : `${percent}%`}
                           </span>
                         </div>
                       );
@@ -212,22 +221,22 @@ export const EnvironmentsTab: React.FC = () => {
                     <span className="text-[#a1a1aa] truncate">{sharedPoolName}</span>
                     <div className="flex items-center gap-3 shrink-0 font-mono-num">
                       {shared.map((sw) => {
-                        const pct = Math.round(sw.usedPercent);
-                        const cd = formatResetCountdown(sw.resetsAt);
+                        const percent = providerQuotaPercent(sw, quotaMode);
+                        const used = sw.isExact ? Math.round(sw.usedPercent) : 0;
                         return (
                           <span
                             key={sw.id}
-                            title={cd ? `${sw.detail} (resets in ${cd})` : sw.detail}
+                            title={formatQuotaWindow(sw, quotaMode)}
                             className={cn(
-                              pct >= 90
+                              used >= 90
                                 ? "text-[#ef4444]"
-                                : pct >= 70
+                                : used >= 70
                                   ? "text-[#facc15]"
                                   : "text-[#d4d4d8]",
                             )}
                           >
                             <span className="text-[#71717a]">{sw.label}</span>{" "}
-                            {sw.isExact ? `${pct}%` : "—"}
+                            {percent === null ? "—" : `${percent}%`}
                           </span>
                         );
                       })}
