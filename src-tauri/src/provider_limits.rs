@@ -714,7 +714,8 @@ fn cached_window_period(window: &CachedUsageWindow) -> (u8, String) {
         Some("session") => (0, label("Session")),
         Some("weekly") => (1, label("7d")),
         Some("monthly") => (2, "Monthly".to_string()),
-        _ => {
+        Some(_) => (3, label("Quota")),
+        None => {
             let id = window
                 .id
                 .as_deref()
@@ -1346,8 +1347,8 @@ mod tests {
                 ],
             ),
             (
-                r#"[{"id":"credits","kind":"other","label":"Credits","usedPercent":44,"windowDurationMins":2880}]"#,
-                vec![("credits", "Credits", 44.0)],
+                r#"[{"id":"weekly_credits","kind":"other","label":"Credits","usedPercent":44,"windowDurationMins":2880}]"#,
+                vec![("weekly_credits", "Credits", 44.0)],
             ),
         ];
 
