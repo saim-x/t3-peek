@@ -12,6 +12,11 @@ export function getFloatingOffset(settings: MonitorSettings, monitors: DisplayMo
   return offset && offset.monitorName === display?.name ? offset : null;
 }
 
+export function nextElapsedTickMs(startMs: number, nowMs: number): number {
+  if (!Number.isFinite(startMs)) return 1000;
+  return 1000 - (Math.max(0, nowMs - startMs) % 1000);
+}
+
 export function formatElapsed(isoStart: string | null, nowMs = Date.now()): string {
   if (!isoStart) return "--:--";
   const started = Date.parse(isoStart);

@@ -498,7 +498,7 @@ export const ThreadPopover: React.FC<ThreadPopoverProps> = ({
                       style={{ color: isWaiting ? "#eab308" : textMuted }}
                     >
                       {isWorking
-                        ? formatElapsed(t.startedAt ?? t.updatedAt, nowMs)
+                        ? formatElapsed(t.startedAt, nowMs)
                         : formatRelativeTime(t.updatedAt, nowMs)}
                     </span>
                   </div>

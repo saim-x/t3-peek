@@ -42,7 +42,25 @@ struct ThreadPayload {
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RunPayload {
+    #[serde(default)]
+    work_started_at: serde_json::Value,
+    #[serde(default)]
+    started_at: serde_json::Value,
     model_selection: Option<ModelSelectionPayload>,
+}
+
+// T3 preserves workStartedAt across continuations. The request can precede
+// provider startup, so use it only when neither start time is available.
+pub(crate) fn activity_start(
+    work_started_at: &serde_json::Value,
+    started_at: &serde_json::Value,
+    requested_at: Option<&str>,
+) -> Option<String> {
+    [work_started_at.as_str(), started_at.as_str(), requested_at]
+        .into_iter()
+        .flatten()
+        .find(|ts| DateTime::parse_from_rfc3339(ts).is_ok())
+        .map(str::to_owned)
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -540,29 +558,30 @@ fn read_from_connection_with_schema(
         }
     }
 
-    // Top 40 threads joined with projects and ONLY those threads' latest run
-    // (uses partial recovery index for active threads + active_shell_idx for recent threads).
+    // A newer queued follow-up must not displace the run doing the work.
+    // Keep the latest run for threads without an active run (including queued-only threads).
     let mut threads: Vec<ThreadSummary> = Vec::new();
     if schema.has_threads {
-        let sql = match (schema.has_runs, schema.has_projects) {
-            (true, true) => {
+        let (project_fields, project_join) = if schema.has_projects {
+            (
+                "COALESCE(p.title, 'Workspace'), p.workspace_root",
+                "LEFT JOIN projection_projects p ON p.project_id = t.project_id",
+            )
+        } else {
+            ("'Workspace', NULL", "")
+        };
+        let sql = if schema.has_runs {
+            format!(
                 "WITH top_threads AS (
-                   SELECT t.thread_id, 0 AS active_rank, t.updated_at
-                   FROM orchestration_v2_projection_threads t
-                   WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
+                   SELECT t.thread_id, 0 AS active_rank, t.updated_at,
+                          CASE WHEN r.status <> 'queued' THEN r.ordinal END AS active_ordinal
+                   FROM orchestration_v2_projection_runs r
+                   INNER JOIN orchestration_v2_projection_threads t ON t.thread_id = r.thread_id
+                   WHERE r.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+                     AND t.deleted_at IS NULL AND t.archived_at IS NULL
                      AND t.thread_id NOT LIKE 'thread:subagent:%'
-                     AND t.thread_id IN (
-                       SELECT DISTINCT r.thread_id
-                       FROM orchestration_v2_projection_runs r
-                       WHERE r.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
-                         AND r.ordinal = (
-                           SELECT MAX(r2.ordinal)
-                           FROM orchestration_v2_projection_runs r2
-                           WHERE r2.thread_id = r.thread_id
-                         )
-                     )
                    UNION ALL
-                   SELECT thread_id, 1 AS active_rank, updated_at
+                   SELECT thread_id, 1 AS active_rank, updated_at, NULL
                    FROM (
                      SELECT thread_id, updated_at
                      FROM orchestration_v2_projection_threads
@@ -573,99 +592,43 @@ fn read_from_connection_with_schema(
                    )
                  ),
                  dedup AS (
-                   SELECT thread_id, MIN(active_rank) AS active_rank, MAX(updated_at) AS updated_at
+                   SELECT thread_id, MIN(active_rank) AS active_rank, MAX(updated_at) AS updated_at,
+                          MAX(active_ordinal) AS active_ordinal
                    FROM top_threads
                    GROUP BY thread_id
                    ORDER BY active_rank, updated_at DESC
                    LIMIT 40
                  )
-                 SELECT t.thread_id, t.project_id, COALESCE(p.title, 'Workspace'), p.workspace_root,
+                 SELECT t.thread_id, t.project_id, {project_fields},
                         t.title, t.default_provider, t.updated_at, t.payload_json,
                         r.run_id, r.status, r.provider, r.requested_at, r.payload_json
                  FROM dedup d
                  INNER JOIN orchestration_v2_projection_threads t ON t.thread_id = d.thread_id
-                 LEFT JOIN projection_projects p ON p.project_id = t.project_id
+                 {project_join}
                  LEFT JOIN orchestration_v2_projection_runs r
                    ON r.thread_id = t.thread_id
-                  AND r.ordinal = (
+                  AND r.ordinal = COALESCE(d.active_ordinal, (
                     SELECT MAX(r2.ordinal)
                     FROM orchestration_v2_projection_runs r2
                     WHERE r2.thread_id = t.thread_id
-                  )
+                  ))
                  ORDER BY d.active_rank, d.updated_at DESC"
-            }
-            (true, false) => {
-                "WITH top_threads AS (
-                   SELECT t.thread_id, 0 AS active_rank, t.updated_at
-                   FROM orchestration_v2_projection_threads t
-                   WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
-                     AND t.thread_id NOT LIKE 'thread:subagent:%'
-                     AND t.thread_id IN (
-                       SELECT DISTINCT r.thread_id
-                       FROM orchestration_v2_projection_runs r
-                       WHERE r.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
-                         AND r.ordinal = (
-                           SELECT MAX(r2.ordinal)
-                           FROM orchestration_v2_projection_runs r2
-                           WHERE r2.thread_id = r.thread_id
-                         )
-                     )
-                   UNION ALL
-                   SELECT thread_id, 1 AS active_rank, updated_at
-                   FROM (
-                     SELECT thread_id, updated_at
-                     FROM orchestration_v2_projection_threads
-                     WHERE deleted_at IS NULL AND archived_at IS NULL
-                       AND thread_id NOT LIKE 'thread:subagent:%'
-                     ORDER BY updated_at DESC
-                     LIMIT 40
-                   )
-                 ),
-                 dedup AS (
-                   SELECT thread_id, MIN(active_rank) AS active_rank, MAX(updated_at) AS updated_at
-                   FROM top_threads
-                   GROUP BY thread_id
-                   ORDER BY active_rank, updated_at DESC
-                   LIMIT 40
-                 )
-                 SELECT t.thread_id, t.project_id, 'Workspace', NULL,
-                        t.title, t.default_provider, t.updated_at, t.payload_json,
-                        r.run_id, r.status, r.provider, r.requested_at, r.payload_json
-                 FROM dedup d
-                 INNER JOIN orchestration_v2_projection_threads t ON t.thread_id = d.thread_id
-                 LEFT JOIN orchestration_v2_projection_runs r
-                   ON r.thread_id = t.thread_id
-                  AND r.ordinal = (
-                    SELECT MAX(r2.ordinal)
-                    FROM orchestration_v2_projection_runs r2
-                    WHERE r2.thread_id = t.thread_id
-                  )
-                 ORDER BY d.active_rank, d.updated_at DESC"
-            }
-            (false, true) => {
-                "SELECT t.thread_id, t.project_id, COALESCE(p.title, 'Workspace'), p.workspace_root,
+            )
+        } else {
+            format!(
+                "SELECT t.thread_id, t.project_id, {project_fields},
                         t.title, t.default_provider, t.updated_at, t.payload_json,
                         NULL, NULL, NULL, NULL, NULL
                  FROM orchestration_v2_projection_threads t
-                 LEFT JOIN projection_projects p ON p.project_id = t.project_id
+                 {project_join}
                  WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
                    AND t.thread_id NOT LIKE 'thread:subagent:%'
                  ORDER BY t.updated_at DESC
                  LIMIT 40"
-            }
-            (false, false) => {
-                "SELECT t.thread_id, t.project_id, 'Workspace', NULL,
-                        t.title, t.default_provider, t.updated_at, t.payload_json,
-                        NULL, NULL, NULL, NULL, NULL
-                 FROM orchestration_v2_projection_threads t
-                 WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
-                   AND t.thread_id NOT LIKE 'thread:subagent:%'
-                 ORDER BY t.updated_at DESC
-                 LIMIT 40"
-            }
+            )
         };
 
-        if let Ok(mut stmt) = conn.prepare_cached(sql) {
+        if let Ok(mut stmt) = conn.prepare_cached(&sql) {
             if let Ok(rows) = stmt.query_map([], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
@@ -714,11 +677,16 @@ fn read_from_connection_with_schema(
                             .unwrap_or(false);
                     let branch = parsed_thread.branch;
                     let thread_model = parsed_thread.model_selection.and_then(|ms| ms.model);
-                    let run_model = run_payload_json
+                    let run = run_payload_json
                         .as_deref()
                         .and_then(|raw| serde_json::from_str::<RunPayload>(raw).ok())
-                        .and_then(|rp| rp.model_selection)
-                        .and_then(|ms| ms.model);
+                        .unwrap_or_default();
+                    let started_at = activity_start(
+                        &run.work_started_at,
+                        &run.started_at,
+                        run_requested_at.as_deref(),
+                    );
+                    let run_model = run.model_selection.and_then(|ms| ms.model);
 
                     let (pending_count, pending_kind) = pending_by_thread
                         .get(&thread_id)
@@ -747,7 +715,7 @@ fn read_from_connection_with_schema(
                         model: run_model.or(thread_model),
                         branch,
                         active_run_id: run_id,
-                        started_at: run_requested_at,
+                        started_at,
                         updated_at,
                         pending_request_count: pending_count,
                         pending_request_kind: pending_kind,
@@ -1042,6 +1010,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn activity_start_prefers_valid_work_then_start_then_request() {
+        let work = serde_json::json!("2026-12-20T14:51:27.414Z");
+        let start = serde_json::json!("2026-12-20T15:04:25.846Z");
+        let request = Some("2026-12-20T15:04:17.060Z");
+        let invalid = serde_json::json!("invalid");
+        let missing = serde_json::Value::Null;
+        assert_eq!(
+            activity_start(&work, &start, request).as_deref(),
+            work.as_str()
+        );
+        assert_eq!(
+            activity_start(&invalid, &start, request).as_deref(),
+            start.as_str()
+        );
+        assert_eq!(
+            activity_start(&missing, &invalid, request).as_deref(),
+            request
+        );
+        assert_eq!(activity_start(&missing, &missing, None), None);
+    }
+
+    #[test]
     fn reads_v2_schema_working_attention_subagents_and_sparkline() {
         let conn = Connection::open_in_memory().unwrap();
         let now = Utc::now().to_rfc3339();
@@ -1122,9 +1112,11 @@ mod tests {
             [&now],
         )
         .unwrap();
-        conn.execute(
-            "INSERT INTO orchestration_v2_projection_runs VALUES ('r1', 't1', 1, 'antigravity', 'running', ?1, NULL, '{\"modelSelection\":{\"model\":\"gemini-4-neon\"}}')",
-            [&now],
+        conn.execute_batch(
+            r#"INSERT INTO orchestration_v2_projection_runs VALUES
+               ('r1', 't1', 1, 'antigravity', 'running', '2026-12-20T15:04:17.060Z', NULL,
+                '{"startedAt":"2026-12-20T15:04:25.846Z","workStartedAt":"2026-12-20T14:51:27.414Z","modelSelection":{"model":"gemini-4-neon"}}'),
+               ('r3', 't1', 2, 'antigravity', 'queued', '2026-12-20T15:06:00Z', NULL, '{}');"#,
         )
         .unwrap();
         conn.execute(
@@ -1170,6 +1162,27 @@ mod tests {
         assert_eq!(snap.threads[0].thread_id, "t2"); // attention sorts first
         assert_eq!(snap.threads[1].thread_id, "t1");
         assert_eq!(snap.threads[1].model.as_deref(), Some("gemini-4-neon"));
+        assert_eq!(snap.threads[0].started_at.as_deref(), Some(now.as_str()));
+        assert_eq!(snap.threads[1].active_run_id.as_deref(), Some("r1"));
+        assert_eq!(
+            snap.threads[1].started_at.as_deref(),
+            Some("2026-12-20T14:51:27.414Z")
+        );
+
+        conn.execute_batch(
+            r#"DROP TABLE projection_projects;
+               UPDATE orchestration_v2_projection_runs SET status = 'completed' WHERE run_id = 'r1';
+               UPDATE orchestration_v2_projection_runs
+               SET status = 'running', payload_json = '{"startedAt":"2026-12-20T15:06:02Z"}'
+               WHERE run_id = 'r3';"#,
+        )
+        .unwrap();
+        let next = read_from_connection(&conn, true).unwrap();
+        assert_eq!(next.threads[1].active_run_id.as_deref(), Some("r3"));
+        assert_eq!(
+            next.threads[1].started_at.as_deref(),
+            Some("2026-12-20T15:06:02Z")
+        );
     }
 
     #[test]

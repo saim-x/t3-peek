@@ -22,6 +22,7 @@ import {
   computeLimitsRevealLingerMs,
   dockQuotaLabel,
   formatElapsed,
+  nextElapsedTickMs,
   formatProviderRateLimit,
   quotaPace,
   formatQuotaPercent,
@@ -383,17 +384,6 @@ export const OverlayHud: React.FC<OverlayHudProps> = ({
 
   const hasRunning = activeThreads.length > 0 || popoverOpen;
   const paceEnabled = settings.showQuotaPace && settings.showProviderLimits && effectiveGaugeStyle === "ring";
-  useEffect(() => {
-    if (!hasRunning && !paceEnabled) return;
-    const refresh = () => setNowMs(Date.now());
-    const initial = setTimeout(refresh, 0);
-    const id = setInterval(refresh, hasRunning ? 1000 : 15000);
-    return () => {
-      clearTimeout(initial);
-      clearInterval(id);
-    };
-  }, [hasRunning, paceEnabled]);
-
   const byKey = new Map(activeThreads.map(t => [threadKey(t), t]));
   const nextOrder = rotationOrder(order, [...byKey.keys()]);
   if (nextOrder !== order) setOrder(nextOrder);
@@ -401,6 +391,30 @@ export const OverlayHud: React.FC<OverlayHudProps> = ({
   const currentKey = nextOrder[safeTickerIdx] ?? null;
   if (currentKey !== selected) setSelected(currentKey);
   const currentThread = currentKey ? byKey.get(currentKey) : null;
+
+  const currentStart = currentThread?.startedAt ?? null;
+  useEffect(() => {
+    if (!hasRunning && !paceEnabled) return;
+    // Re-align on rotation and after delayed callbacks, including sleep/resume.
+    const startMs = Date.parse(currentStart ?? "");
+    let timer: ReturnType<typeof setTimeout>;
+    const refresh = () => {
+      const now = Date.now();
+      setNowMs(now);
+      timer = setTimeout(refresh, hasRunning ? nextElapsedTickMs(startMs, now) : 15000);
+    };
+    timer = setTimeout(refresh, 0);
+    document.addEventListener("visibilitychange", refreshOnVisibility);
+    function refreshOnVisibility() {
+      if (document.hidden) return;
+      clearTimeout(timer);
+      refresh();
+    }
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", refreshOnVisibility);
+    };
+  }, [currentStart, hasRunning, paceEnabled]);
 
   const dark = settings.themeMode === "dark";
   const isTaskbar = settings.placementMode === "taskbar";
@@ -891,11 +905,11 @@ export const OverlayHud: React.FC<OverlayHudProps> = ({
                 <span className="inline-grid justify-items-end">
                   {stable && activeThreads.map((t) => (
                     <span key={threadKey(t)} aria-hidden className="col-start-1 row-start-1 invisible">
-                      {formatElapsed(t.startedAt ?? t.updatedAt, nowMs)}
+                      {formatElapsed(t.startedAt, nowMs)}
                     </span>
                   ))}
                   <span className="col-start-1 row-start-1">
-                    {formatElapsed(currentThread.startedAt ?? currentThread.updatedAt, nowMs)}
+                    {formatElapsed(currentStart, nowMs)}
                   </span>
                 </span>
               </span>

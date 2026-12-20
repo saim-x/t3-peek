@@ -6,6 +6,7 @@ import {
   quotaPace,
   formatQuotaWindow,
   formatElapsed,
+  nextElapsedTickMs,
   formatQuotaPercent,
   formatRelativeTime,
   formatResetCountdown,
@@ -34,6 +35,19 @@ describe("formatElapsed", () => {
   it("formats hours and minutes for long-running runs", () => {
     const now = Date.parse("2026-12-03T22:15:00.000Z");
     expect(formatElapsed("2026-12-03T20:06:00.000Z", now)).toBe("2h 09m");
+  });
+
+  it("aligns to the run's whole seconds after a delayed refresh", () => {
+    const iso = "2026-12-20T15:45:52.984Z";
+    const start = Date.parse(iso);
+    const now = start + 59_763;
+    const delay = nextElapsedTickMs(start, now);
+    expect(delay).toBe(237);
+    expect(formatElapsed(iso, now)).toBe("00:59");
+    expect(formatElapsed(iso, now + delay)).toBe("01:00");
+    expect(nextElapsedTickMs(start, now + delay)).toBe(1000);
+    expect(nextElapsedTickMs(NaN, now)).toBe(1000);
+    expect(formatElapsed(iso, start - 1)).toBe("00:00");
   });
 
   it("returns placeholder on invalid timestamp", () => {

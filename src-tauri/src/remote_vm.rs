@@ -79,7 +79,11 @@ struct RemoteThreadRaw {
     model: Option<String>,
     branch: Option<String>,
     active_run_id: Option<String>,
-    started_at: Option<String>,
+    #[serde(default)]
+    work_started_at: serde_json::Value,
+    #[serde(default)]
+    started_at: serde_json::Value,
+    requested_at: Option<String>,
     updated_at: String,
     #[serde(default)]
     pending_request_count: usize,
@@ -180,7 +184,11 @@ async fn poll_vm(vm: &RemoteVmConfig, host_keys: HostKeyChecking) -> CachedRemot
                     model: t.model,
                     branch: t.branch,
                     active_run_id: t.active_run_id,
-                    started_at: t.started_at,
+                    started_at: crate::t3_sqlite::activity_start(
+                        &t.work_started_at,
+                        &t.started_at,
+                        t.requested_at.as_deref(),
+                    ),
                     updated_at: t.updated_at,
                     pending_request_count: t.pending_request_count,
                     pending_request_kind: t.pending_request_kind,
@@ -286,8 +294,8 @@ async fn execute_ssh_probe(
 
     // Pass the remote data directory as argv[1] to avoid shell interpolation pitfalls.
     let remote_cmd = format!(
-        "python3 -c '{}' {}",
-        REMOTE_PY_PROBE,
+        "python3 -c {} {}",
+        shell_single_quote(REMOTE_PY_PROBE),
         shell_single_quote(&remote_dir)
     );
 
@@ -351,6 +359,7 @@ if not os.path.exists(db_path):
     sys.exit(0)
 con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=0.5)
 con.row_factory = sqlite3.Row
+con.execute("BEGIN")
 tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type=\"table\"")}
 pending = {}
 if "orchestration_v2_projection_runtime_requests" in tables:
@@ -366,32 +375,67 @@ if "orchestration_v2_projection_subagents" in tables:
 wf_total = 0
 if "workflow_runs" in tables:
     wf_total = con.execute("SELECT COUNT(*) FROM workflow_runs WHERE ended_at IS NULL AND lower(status) IN (\"running\",\"waiting\",\"starting\",\"queued\")").fetchone()[0]
-latest_run = {}
-if "orchestration_v2_projection_runs" in tables:
-    for r in con.execute("SELECT r.thread_id, r.run_id, r.status, r.provider, r.requested_at, r.payload_json FROM orchestration_v2_projection_runs r INNER JOIN (SELECT thread_id, MAX(ordinal) mo FROM orchestration_v2_projection_runs GROUP BY thread_id) m ON r.thread_id=m.thread_id AND r.ordinal=m.mo"):
-        model = None
-        try:
-            model = json.loads(r["payload_json"] or "{}").get("modelSelection", {}).get("model")
-        except Exception:
-            pass
-        latest_run[r["thread_id"]] = (r["run_id"], r["status"], r["provider"], model, r["requested_at"])
 threads = []
 if "orchestration_v2_projection_threads" in tables:
     has_p = "projection_projects" in tables
-    active_ord = "CASE WHEN EXISTS (SELECT 1 FROM orchestration_v2_projection_runs r WHERE r.thread_id=t.thread_id AND r.status IN (\"running\",\"starting\",\"preparing\",\"queued\",\"waiting\") AND r.ordinal=(SELECT MAX(r2.ordinal) FROM orchestration_v2_projection_runs r2 WHERE r2.thread_id=t.thread_id)) THEN 0 ELSE 1 END, " if "orchestration_v2_projection_runs" in tables else ""
-    q = f"SELECT t.thread_id, t.project_id, COALESCE(p.title,\"Workspace\") pt, p.workspace_root wr, t.title, t.default_provider, t.updated_at, t.payload_json FROM orchestration_v2_projection_threads t LEFT JOIN projection_projects p ON p.project_id=t.project_id WHERE t.deleted_at IS NULL AND t.archived_at IS NULL AND t.thread_id NOT LIKE \"thread:subagent:%\" ORDER BY {active_ord}t.updated_at DESC LIMIT 25" if has_p else f"SELECT t.thread_id, t.project_id, \"Workspace\" pt, NULL wr, t.title, t.default_provider, t.updated_at, t.payload_json FROM orchestration_v2_projection_threads t WHERE t.deleted_at IS NULL AND t.archived_at IS NULL AND t.thread_id NOT LIKE \"thread:subagent:%\" ORDER BY {active_ord}t.updated_at DESC LIMIT 25"
-    for r in con.execute(q):
+    has_runs = "orchestration_v2_projection_runs" in tables
+    project_fields = "COALESCE(p.title, 'Workspace') pt, p.workspace_root wr" if has_p else "'Workspace' pt, NULL wr"
+    project_join = "LEFT JOIN projection_projects p ON p.project_id=t.project_id" if has_p else ""
+    active_ord = """CASE WHEN t.thread_id IN (
+        SELECT thread_id FROM orchestration_v2_projection_runs
+        WHERE status IN ('queued','preparing','starting','running','waiting')
+    ) THEN 0 ELSE 1 END, """ if has_runs else ""
+    rows = con.execute(f"""
+        SELECT t.thread_id, t.project_id, {project_fields}, t.title, t.default_provider,
+               t.updated_at, t.payload_json
+        FROM orchestration_v2_projection_threads t {project_join}
+        WHERE t.deleted_at IS NULL AND t.archived_at IS NULL AND t.thread_id NOT LIKE 'thread:subagent:%'
+        ORDER BY {active_ord}t.updated_at DESC LIMIT 25
+    """).fetchall()
+    # Only read run payloads for the threads included in this probe.
+    latest_run = {}
+    if has_runs and rows:
+        ids = [r["thread_id"] for r in rows]
+        placeholders = ",".join("?" for _ in ids)
+        for r in con.execute(f"""
+            SELECT r.thread_id, r.run_id, r.status, r.provider, r.requested_at, r.payload_json
+            FROM orchestration_v2_projection_runs r
+            INNER JOIN (
+                SELECT thread_id, COALESCE(
+                    MAX(CASE WHEN status IN ('preparing','starting','running','waiting') THEN ordinal END),
+                    MAX(ordinal)
+                ) mo
+                FROM orchestration_v2_projection_runs WHERE thread_id IN ({placeholders})
+                GROUP BY thread_id
+            ) m ON r.thread_id=m.thread_id AND r.ordinal=m.mo
+        """, ids):
+            try:
+                payload = json.loads(r["payload_json"] or "{}")
+            except ValueError:
+                payload = {}
+            if not isinstance(payload, dict):
+                payload = {}
+            selection = payload.get("modelSelection")
+            latest_run[r["thread_id"]] = {
+                "activeRunId": r["run_id"], "status": r["status"], "provider": r["provider"],
+                "model": selection.get("model") if isinstance(selection, dict) else None,
+                "requestedAt": r["requested_at"], "startedAt": payload.get("startedAt"),
+                "workStartedAt": payload.get("workStartedAt"),
+            }
+    for r in rows:
         tid = r["thread_id"]
         pj = {}
         try:
             pj = json.loads(r["payload_json"] or "{}")
         except Exception:
             pass
+        if not isinstance(pj, dict):
+            pj = {}
         rel = str((pj.get("lineage") or {}).get("relationshipToParent") or "").lower()
         is_sub = tid.startswith("thread:subagent:") or rel in ("subagent", "delegate")
-        run = latest_run.get(tid)
+        run = latest_run.get(tid, {})
         pc, pk = pending.get(tid, (0, None))
-        raw_st = (run[1] if run else "idle").lower()
+        raw_st = run.get("status", "idle").lower()
         if pc > 0:
             st = "waiting"
         elif raw_st in ("running","preparing","starting","queued"):
@@ -409,11 +453,13 @@ if "orchestration_v2_projection_threads" in tables:
             "workspaceRoot": r["wr"],
             "title": r["title"],
             "status": st,
-            "provider": (run[2] if run else None) or r["default_provider"],
-            "model": (run[3] if run else None) or (pj.get("modelSelection") or {}).get("model"),
+            "provider": run.get("provider") or r["default_provider"],
+            "model": run.get("model") or (pj.get("modelSelection") or {}).get("model"),
             "branch": pj.get("branch"),
-            "activeRunId": run[0] if run else None,
-            "startedAt": run[4] if run else None,
+            "activeRunId": run.get("activeRunId"),
+            "requestedAt": run.get("requestedAt"),
+            "startedAt": run.get("startedAt"),
+            "workStartedAt": run.get("workStartedAt"),
             "updatedAt": r["updated_at"],
             "pendingRequestCount": pc,
             "pendingRequestKind": pk,
