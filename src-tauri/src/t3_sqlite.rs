@@ -362,6 +362,10 @@ impl LocalSqliteReader {
         )
         .map_err(|e| format!("Could not open statev2.sqlite: {e}"))?;
         let _ = conn.busy_timeout(StdDuration::from_millis(300));
+        // The run counters and activity query can evict each other's pages from
+        // SQLite's default ~2 MiB cache on every active tick. Allow up to 8 MiB
+        // on this connection only. SQLite allocates pages as it reads them.
+        let _ = conn.pragma_update(None, "cache_size", -8192);
         let schema = SchemaFlags::inspect(&conn);
         let schema_version = query_db_versions(&conn).ok().map(|(_, sv)| sv);
         self.db_path = Some(db_path.to_path_buf());
@@ -1204,6 +1208,11 @@ mod tests {
 
         let db_path = tmp.join("statev2.sqlite");
         let writer = Connection::open(&db_path).unwrap();
+        let cache_size = |db: &Connection| {
+            db.pragma_query_value(None, "cache_size", |row| row.get::<_, i64>(0))
+                .unwrap()
+        };
+        let writer_cache_size = cache_size(&writer);
         let now = Utc::now().to_rfc3339();
         let old = (Utc::now() - Duration::hours(2)).to_rfc3339();
 
@@ -1267,6 +1276,12 @@ mod tests {
         assert_eq!(snap1.events_per_minute, 1);
         assert_eq!(snap1.activity_series[29], 1);
         assert_eq!(snap1.threads.len(), 2);
+
+        // Tuning the reader must not change T3 Code's connection or allow writes.
+        let conn = reader.connection_for_dir(&tmp).unwrap();
+        assert!(conn.is_readonly(rusqlite::DatabaseName::Main).unwrap());
+        assert_eq!(cache_size(conn), -8192);
+        assert_eq!(cache_size(&writer), writer_cache_size);
 
         // Second read with no DB writes hits PRAGMA data_version fast path
         let snap2 = reader.read_local_snapshot(Some(&dir_str));

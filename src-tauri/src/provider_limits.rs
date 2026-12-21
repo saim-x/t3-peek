@@ -937,6 +937,7 @@ struct CachedCodexLine {
 }
 
 static CODEX_LINE_CACHE: OnceLock<Mutex<Option<CachedCodexLine>>> = OnceLock::new();
+const CODEX_SESSION_LIMIT: usize = 6;
 
 fn read_latest_codex_rate_limits(now: DateTime<Utc>) -> Vec<ProviderLimitWindow> {
     let Some(codex_home) = std::env::var_os("CODEX_HOME")
@@ -951,9 +952,8 @@ fn read_latest_codex_rate_limits(now: DateTime<Utc>) -> Vec<ProviderLimitWindow>
         return Vec::new();
     }
 
-    let mut jsonl_files: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
+    let mut jsonl_files = Vec::with_capacity(CODEX_SESSION_LIMIT);
     collect_recent_jsonl(&sessions_root, 0, &mut jsonl_files);
-    jsonl_files.sort_by(|a, b| b.0.cmp(&a.0));
 
     let cache_mutex = CODEX_LINE_CACHE.get_or_init(|| Mutex::new(None));
 
@@ -982,8 +982,8 @@ fn read_latest_codex_rate_limits(now: DateTime<Utc>) -> Vec<ProviderLimitWindow>
 
     let mut matched_line: Option<String> = None;
     let mut matched_windows = Vec::new();
-    for (_, len, path) in jsonl_files.into_iter().take(6) {
-        if let Some((line, windows)) = find_latest_codex_rate_limit_in_file(&path, len, now) {
+    for (_, _, path) in jsonl_files {
+        if let Some((line, windows)) = find_latest_codex_rate_limit_in_file(&path, now) {
             matched_line = Some(line);
             matched_windows = windows;
             break;
@@ -1004,24 +1004,35 @@ fn read_latest_codex_rate_limits(now: DateTime<Utc>) -> Vec<ProviderLimitWindow>
     matched_windows
 }
 
-/// Scans a Codex JSONL file from the end in progressively larger tail chunks (256 KiB first)
-/// so multi-megabyte session logs don't need to be read into memory just to grab the latest
-/// `rate_limits` record near EOF.
+/// Search backwards in complete lines. A missed tail probe should not force a
+/// full session log into memory. Only grow the buffer for unusually long lines.
 fn find_latest_codex_rate_limit_in_file(
     path: &Path,
-    file_len: u64,
     now: DateTime<Utc>,
 ) -> Option<(String, Vec<ProviderLimitWindow>)> {
-    const INITIAL_TAIL_BYTES: u64 = 256 * 1024;
-
     let mut file = File::open(path).ok()?;
-    let scan_buf = |buf: &[u8], skip_first_partial: bool| -> Option<(String, Vec<ProviderLimitWindow>)> {
-        let text = String::from_utf8_lossy(buf);
-        let mut lines = text.lines();
-        if skip_first_partial {
-            let _ = lines.next();
-        }
-        for line in lines.rev() {
+    let mut end = file.seek(SeekFrom::End(0)).ok()?;
+    let mut chunk_size = 64 * 1024;
+    let mut buf = Vec::new();
+    while end > 0 {
+        let start = end.saturating_sub(chunk_size);
+        buf.resize((end - start) as usize, 0);
+        file.seek(SeekFrom::Start(start)).ok()?;
+        file.read_exact(&mut buf).ok()?;
+
+        // The first line may start in an earlier chunk. Include it in the
+        // next read, even if the boundary splits a UTF-8 character.
+        let lines = if start == 0 {
+            end = 0;
+            &buf[..]
+        } else if let Some(newline) = buf.iter().position(|&b| b == b'\n') {
+            end = start + newline as u64;
+            &buf[newline + 1..]
+        } else {
+            chunk_size *= 2;
+            continue;
+        };
+        for line in String::from_utf8_lossy(lines).lines().rev() {
             if !line.contains("rate_limits") {
                 continue;
             }
@@ -1029,28 +1040,8 @@ fn find_latest_codex_rate_limit_in_file(
                 return Some((line.to_string(), windows));
             }
         }
-        None
-    };
-
-    if file_len <= INITIAL_TAIL_BYTES {
-        let mut buf = Vec::with_capacity(file_len as usize);
-        file.read_to_end(&mut buf).ok()?;
-        return scan_buf(&buf, false);
     }
-
-    // Fast path: inspect the last 256 KiB first
-    file.seek(SeekFrom::End(-(INITIAL_TAIL_BYTES as i64))).ok()?;
-    let mut tail = Vec::with_capacity(INITIAL_TAIL_BYTES as usize);
-    file.read_to_end(&mut tail).ok()?;
-    if let Some(found) = scan_buf(&tail, true) {
-        return Some(found);
-    }
-
-    // Fallback: inspect the remainder of the file if no rate_limits appeared in the tail
-    file.seek(SeekFrom::Start(0)).ok()?;
-    let mut full = Vec::with_capacity(file_len as usize);
-    file.read_to_end(&mut full).ok()?;
-    scan_buf(&full, false)
+    None
 }
 
 fn collect_recent_jsonl(dir: &Path, depth: usize, out: &mut Vec<(SystemTime, u64, PathBuf)>) {
@@ -1062,13 +1053,25 @@ fn collect_recent_jsonl(dir: &Path, depth: usize, out: &mut Vec<(SystemTime, u64
     };
     for entry in entries.flatten() {
         let p = entry.path();
-        if p.is_dir() {
+        // Directory enumeration already supplies the file type on Windows.
+        // Only follow up with a path lookup for links or unknown types.
+        let is_dir = match entry.file_type() {
+            Ok(ty) if !ty.is_symlink() => ty.is_dir(),
+            _ => p.is_dir(),
+        };
+        if is_dir {
             collect_recent_jsonl(&p, depth + 1, out);
         } else if p.extension().and_then(|e| e.to_str()) == Some("jsonl") {
-            if let Ok(meta) = entry.metadata() {
-                if let Ok(mtime) = meta.modified() {
-                    out.push((mtime, meta.len(), p));
+            let Ok(meta) = entry.metadata() else { continue };
+            let Ok(mtime) = meta.modified() else { continue };
+            // Keep only the newest candidates across all directories. Insert
+            // after ties to preserve the original stable modification-time sort.
+            let pos = out.partition_point(|(time, _, _)| *time >= mtime);
+            if pos < CODEX_SESSION_LIMIT {
+                if out.len() == CODEX_SESSION_LIMIT {
+                    out.pop();
                 }
+                out.insert(pos, (mtime, meta.len(), p));
             }
         }
     }
@@ -1760,6 +1763,77 @@ mod tests {
     }
 
     #[test]
+    fn codex_log_candidates_are_the_six_newest_across_directories() {
+        let root = std::env::temp_dir().join(format!("t3-peek-logs-{}", std::process::id()));
+        for n in [2, 8, 4, 6, 1, 7, 5, 3] {
+            let dir = root.join((n % 2).to_string());
+            fs::create_dir_all(&dir).unwrap();
+            let file = File::create(dir.join(format!("{n}.jsonl"))).unwrap();
+            let time = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + n);
+            file.set_modified(time).unwrap();
+        }
+        fs::write(root.join("ignore.json"), "{}").unwrap();
+
+        let mut files = Vec::new();
+        collect_recent_jsonl(&root, 0, &mut files);
+        let _ = fs::remove_dir_all(&root);
+        let names: Vec<_> = files
+            .iter()
+            .map(|(_, _, p)| p.file_stem().unwrap().to_str().unwrap())
+            .collect();
+        assert_eq!(names, ["8", "7", "6", "5", "4", "3"]);
+    }
+
+    #[test]
+    fn codex_scan_finds_newest_valid_record_across_chunk_boundaries() {
+        let path =
+            std::env::temp_dir().join(format!("t3-peek-chunks-{}.jsonl", std::process::id()));
+        let older = r#"{"rate_limits":{"primary":{"used_percent":10}}}"#;
+        let latest = r#"{"rate_limits":{"primary":{"used_percent":42}},"label":"é"}"#;
+        let invalid = r#"{"rate_limits":null}"#;
+        // Split the UTF-8 character at the start of the last 64 KiB read.
+        let suffix_len = latest.len() - latest.find('é').unwrap() - 1;
+        let padding = " ".repeat(64 * 1024 - suffix_len - 2 - invalid.len());
+        let content = format!("{older}\r\n{latest}\r\n{invalid}{padding}");
+        fs::write(&path, content).unwrap();
+        let (_, windows) = find_latest_codex_rate_limit_in_file(&path, Utc::now()).unwrap();
+        assert_eq!(windows[0].used_percent, 42.0);
+
+        // An unterminated line can span several chunks, even at byte zero.
+        let long_line = serde_json::json!({
+            "pad": "x".repeat(300 * 1024),
+            "rate_limits": {"primary": {"used_percent": 17}}
+        });
+        fs::write(&path, long_line.to_string()).unwrap();
+        let (_, windows) = find_latest_codex_rate_limit_in_file(&path, Utc::now()).unwrap();
+        let _ = fs::remove_file(&path);
+        assert_eq!(windows[0].used_percent, 17.0);
+    }
+
+    #[test]
+    fn codex_scan_skips_incomplete_and_unrelated_records_across_many_chunks() {
+        let path =
+            std::env::temp_dir().join(format!("t3-peek-backscan-{}.jsonl", std::process::id()));
+        let now = Utc::now();
+        let reading = r#"{"rate_limits":{"primary":{"used_percent":31}}}"#;
+        let other =
+            r#"{"rate_limits":{"rate_limit_id":"codex_spark","primary":{"used_percent":90}}}"#;
+        let tail = format!(
+            "{}{other}\n{{\"rate_limits\":",
+            "{\"type\":\"noop\"}\n".repeat(20_480)
+        );
+        fs::write(&path, &tail).unwrap();
+        assert!(find_latest_codex_rate_limit_in_file(&path, now).is_none());
+
+        // The only valid reading is at byte zero, beyond the old 256 KiB probe.
+        fs::write(&path, format!("{reading}\n{tail}")).unwrap();
+        let (line, windows) = find_latest_codex_rate_limit_in_file(&path, now).unwrap();
+        let _ = fs::remove_file(&path);
+        assert_eq!(line, reading);
+        assert_eq!(windows[0].used_percent, 31.0);
+    }
+
+    #[test]
     fn codex_tail_scanner_finds_rate_limits_in_large_file() {
         let tmp = std::env::temp_dir().join(format!(
             "t3-peek-codex-tail-test-{}.jsonl",
@@ -1777,9 +1851,8 @@ mod tests {
             "{{\"payload\":{{\"rate_limits\":{{\"primary\":{{\"used_percent\":42.0,\"window_minutes\":300,\"resets_at\":{future_5h}}}}}}}}}\n"
         ));
         fs::write(&tmp, &content).unwrap();
-        let len = fs::metadata(&tmp).unwrap().len();
 
-        let (_, windows) = find_latest_codex_rate_limit_in_file(&tmp, len, now)
+        let (_, windows) = find_latest_codex_rate_limit_in_file(&tmp, now)
             .expect("tail scan should locate rate_limits near EOF");
         let _ = fs::remove_file(&tmp);
 
