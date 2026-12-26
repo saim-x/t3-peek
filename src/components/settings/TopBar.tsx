@@ -59,10 +59,10 @@ export const TopBar: React.FC = () => {
           <button
             type="button"
             onClick={() => {
-              if (isTauriRuntime()) void getCurrentWindow().hide();
+              if (isTauriRuntime()) void getCurrentWindow().close();
             }}
-            aria-label="Close to tray"
-            title="Minimize to tray"
+            aria-label="Close Settings"
+            title="Close Settings (HUD stays running in tray)"
             className="pressable flex h-7 w-7 items-center justify-center rounded-md text-[#71717a] hover:bg-white/[0.06] hover:text-[#f4f4f5] cursor-pointer"
           >
             <X className="w-4 h-4" strokeWidth={1.6} />
