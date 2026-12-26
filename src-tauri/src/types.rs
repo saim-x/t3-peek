@@ -453,3 +453,13 @@ pub struct RemoteTestResult {
     pub thread_count: usize,
     pub latency_ms: u64,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AvailableUpdateInfo {
+    pub version: String,
+    #[serde(default)]
+    pub body: Option<String>,
+    #[serde(default)]
+    pub date: Option<String>,
+}
