@@ -535,7 +535,7 @@ async fn telemetry_loop(app: tauri::AppHandle) {
         let alerts = alert_tracker.diff(&snapshot, &settings);
         for alert in alerts {
             if settings.enable_sound_cues {
-                sound::play_alert_cue(&alert.kind, settings.sound_volume);
+                sound::play_alert_cue(&alert.kind, settings.sound_volume as f32);
             }
             emit_to_visible_windows(&app, "t3-alert", &alert, settings.overlay_visible);
             if settings.enable_os_notifications {
