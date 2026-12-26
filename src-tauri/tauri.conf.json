@@ -14,20 +14,6 @@
     "withGlobalTauri": false,
     "windows": [
       {
-        "label": "main",
-        "title": "T3 Peek",
-        "url": "index.html",
-        "width": 700,
-        "height": 780,
-        "minWidth": 620,
-        "minHeight": 600,
-        "resizable": true,
-        "decorations": false,
-        "transparent": false,
-        "center": true,
-        "visible": true
-      },
-      {
         "label": "overlay",
         "title": "",
         "url": "overlay.html",
