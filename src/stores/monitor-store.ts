@@ -1,10 +1,10 @@
 import { create } from "zustand";
-import { emit, listen } from "@tauri-apps/api/event";
+import { listen } from "@tauri-apps/api/event";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
-import { playAlertCue } from "@/lib/sound";
 import {
   createPreviewSnapshot,
+  fetchAvailableUpdate,
   fetchMonitors,
   fetchSettings,
   fetchSnapshot,
@@ -18,10 +18,12 @@ import {
   openSettingsWindowIpc,
   resetSettingsIpc,
   saveSettingsIpc,
+  setAvailableUpdateIpc,
 } from "@/lib/tauri";
 import {
   DEFAULT_SETTINGS,
   type AlertEvent,
+  type AvailableUpdateInfo,
   type DisplayMonitorInfo,
   type HudPreset,
   type MonitorSettings,
@@ -29,11 +31,7 @@ import {
   type TaskbarMetrics,
 } from "@/lib/types";
 
-export interface AvailableUpdateInfo {
-  version: string;
-  body?: string;
-  date?: string;
-}
+export type { AvailableUpdateInfo };
 
 export type UpdateStatus =
   | "idle"
@@ -57,7 +55,7 @@ interface MonitorStoreState {
   updateStatus: UpdateStatus;
   updateProgress: number | null;
   updateMessage: string | null;
-  init: (options?: { playSounds?: boolean; checkUpdates?: boolean }) => Promise<() => void>;
+  init: (options?: { checkUpdates?: boolean }) => Promise<() => void>;
   updateSettings: (patch: Partial<MonitorSettings>) => Promise<void>;
   applyPreset: (preset: Exclude<HudPreset, "custom">) => Promise<void>;
   replaceSettings: (next: MonitorSettings) => Promise<void>;
@@ -88,13 +86,22 @@ export const useMonitorStore = create<MonitorStoreState>((set, get) => ({
   updateMessage: null,
 
   init: async (options) => {
-    const [snapshot, settings, monitors, taskbarMetrics, appVersion, platform] = await Promise.all([
+    const [
+      snapshot,
+      settings,
+      monitors,
+      taskbarMetrics,
+      appVersion,
+      platform,
+      availableUpdate,
+    ] = await Promise.all([
       fetchSnapshot(),
       fetchSettings(),
       fetchMonitors(),
       fetchTaskbarMetrics(),
       getAppVersionIpc(),
       getPlatformIpc(),
+      fetchAvailableUpdate(),
     ]);
 
     set({
@@ -104,6 +111,8 @@ export const useMonitorStore = create<MonitorStoreState>((set, get) => ({
       taskbarMetrics,
       appVersion,
       platform,
+      availableUpdate,
+      updateStatus: availableUpdate ? "available" : "idle",
       hydrated: true,
     });
 
@@ -124,17 +133,6 @@ export const useMonitorStore = create<MonitorStoreState>((set, get) => ({
       alertTimer = setTimeout(() => {
         set({ recentAlert: null });
       }, 4500);
-
-      const currentSettings = get().settings;
-      if (options?.playSounds && currentSettings.enableSoundCues) {
-        const cueKind =
-          alert.kind === "attention"
-            ? "attention"
-            : alert.kind === "failed"
-              ? "failed"
-              : "completed";
-        playAlertCue(cueKind, currentSettings.soundVolume);
-      }
     });
 
     // Keep availableUpdate in sync across both Settings and Overlay HUD windows
@@ -272,6 +270,7 @@ export const useMonitorStore = create<MonitorStoreState>((set, get) => ({
           updateStatus: silent ? "idle" : "up-to-date",
           updateMessage: silent ? null : `You're on the latest version (v${get().appVersion})`,
         });
+        void setAvailableUpdateIpc(null);
         return;
       }
 
@@ -290,7 +289,7 @@ export const useMonitorStore = create<MonitorStoreState>((set, get) => ({
         updateStatus: "available",
         updateMessage: `T3 Peek v${update.version} is ready to install`,
       });
-      void emit("t3-update-available", info);
+      await setAvailableUpdateIpc(info);
       // Automatically surface the update prompt on app open or OS startup (once per new version)
       if (silent && dismissedVersion !== update.version) {
         void openSettingsWindowIpc();
@@ -368,9 +367,7 @@ export const useMonitorStore = create<MonitorStoreState>((set, get) => ({
       localStorage.setItem("t3-peek-dismissed-update", ver);
     }
     set({ availableUpdate: null, updateStatus: "idle" });
-    if (isTauriRuntime()) {
-      void emit("t3-update-available", null);
-    }
+    void setAvailableUpdateIpc(null);
   },
 
   clearRecentAlert: () => set({ recentAlert: null }),
