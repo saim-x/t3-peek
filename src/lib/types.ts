@@ -214,6 +214,12 @@ export interface RemoteTestResult {
   latencyMs: number;
 }
 
+export interface AvailableUpdateInfo {
+  version: string;
+  body?: string;
+  date?: string;
+}
+
 export const DEFAULT_SETTINGS: MonitorSettings = {
   overlayVisible: true,
   clickThroughLocked: false,
