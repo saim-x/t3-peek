@@ -5,7 +5,7 @@ use std::sync::{Mutex, OnceLock};
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, Manager,
+    AppHandle, Manager, WebviewUrl, WebviewWindowBuilder,
 };
 
 pub const TRAY_ID: &str = "t3-monitor-tray";
@@ -151,6 +151,32 @@ pub fn show_settings_window(app: &AppHandle) {
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();
+        crate::emit_latest_snapshot_to(app, "main");
+        return;
+    }
+
+    match WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+        .title("T3 Peek")
+        .inner_size(700.0, 780.0)
+        .min_inner_size(620.0, 600.0)
+        .resizable(true)
+        .decorations(false)
+        .transparent(false)
+        .center()
+        .visible(true)
+        .build()
+    {
+        Ok(win) => {
+            let _ = win.set_focus();
+        }
+        Err(err) => {
+            log::warn!("Failed to lazily create Settings window: {err}");
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.unminimize();
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+        }
     }
 }
 
@@ -164,7 +190,10 @@ pub fn toggle_overlay_visibility(app: &AppHandle) {
         if let Some(win) = app.get_webview_window("overlay") {
             window_manager::apply_overlay_window_flags(&win, &saved);
         }
-        let _ = app.emit("t3-settings-changed", &saved);
+        crate::emit_to_existing_windows(app, "t3-settings-changed", &saved);
+        if saved.overlay_visible {
+            crate::emit_latest_snapshot_to(app, "overlay");
+        }
     }
 }
 
@@ -178,7 +207,7 @@ pub fn toggle_click_through(app: &AppHandle) {
         if let Some(win) = app.get_webview_window("overlay") {
             window_manager::apply_overlay_window_flags(&win, &saved);
         }
-        let _ = app.emit("t3-settings-changed", &saved);
+        crate::emit_to_existing_windows(app, "t3-settings-changed", &saved);
     }
 }
 
@@ -193,6 +222,6 @@ pub fn toggle_placement_mode(app: &AppHandle) {
     };
     if let Ok(saved) = mgr.save(settings) {
         window_manager::apply_overlay_layout(app, &saved);
-        let _ = app.emit("t3-settings-changed", &saved);
+        crate::emit_to_existing_windows(app, "t3-settings-changed", &saved);
     }
 }
