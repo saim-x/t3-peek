@@ -3,19 +3,20 @@ mod notifications;
 mod provider_limits;
 mod remote_vm;
 mod settings;
+mod sound;
 mod t3_sqlite;
 mod tray;
 mod types;
 mod window_manager;
 
-use commands::SnapshotStore;
+use commands::{SnapshotStore, UpdateBannerState};
 use notifications::AlertTracker;
 use remote_vm::RemoteVmCache;
 use settings::SettingsManager;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
-use tauri::{Emitter, Manager, WindowEvent};
+use tauri::{Emitter, Manager};
 use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
@@ -59,6 +60,7 @@ pub fn run() {
 
             app.manage(settings_mgr);
             app.manage(SnapshotStore::default());
+            app.manage(UpdateBannerState::default());
             app.manage(OverlayLayoutState::default());
 
             if let Err(err) = tray::setup_tray(app.handle()) {
@@ -71,21 +73,11 @@ pub fn run() {
                 window_manager::apply_overlay_layout(app.handle(), &initial_settings);
             }
 
-            // Hide settings window on close instead of terminating the background HUD
-            if let Some(main_win) = app.get_webview_window("main") {
-                let main_clone = main_win.clone();
-                main_win.on_window_event(move |event| {
-                    if let WindowEvent::CloseRequested { api, .. } = event {
-                        api.prevent_close();
-                        let _ = main_clone.hide();
-                    }
-                });
-
-                // If launched with --minimized (auto-start on boot), keep Settings hidden
-                let start_minimized = std::env::args().any(|a| a == "--minimized");
-                if start_minimized {
-                    let _ = main_win.hide();
-                }
+            // Lazily create Settings only on interactive launches; skip completely on --minimized boot
+            // so no idle Settings WebView2 renderer runs in the background.
+            let start_minimized = std::env::args().any(|a| a == "--minimized");
+            if !start_minimized {
+                tray::show_settings_window(app.handle());
             }
 
             ensure_shortcuts_registered(app.handle(), &initial_settings);
@@ -117,9 +109,61 @@ pub fn run() {
             commands::set_auto_start,
             commands::get_app_version,
             commands::get_platform,
+            commands::get_available_update,
+            commands::set_available_update,
+            commands::play_sound_cue,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running T3 Peek");
+        .build(tauri::generate_context!())
+        .expect("error while building T3 Peek")
+        .run(|_app_handle, event| {
+            // Keep the tray & HUD resident when the Settings window is closed and destroyed.
+            if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+                if code.is_none() {
+                    api.prevent_exit();
+                }
+            }
+        });
+}
+
+pub(crate) fn emit_to_existing_windows<S: serde::Serialize + Clone>(
+    app: &tauri::AppHandle,
+    event: &str,
+    payload: &S,
+) {
+    for label in ["overlay", "main"] {
+        if app.get_webview_window(label).is_some() {
+            let _ = app.emit_to(label, event, payload);
+        }
+    }
+}
+
+pub(crate) fn emit_to_visible_windows<S: serde::Serialize + Clone>(
+    app: &tauri::AppHandle,
+    event: &str,
+    payload: &S,
+    overlay_visible: bool,
+) {
+    if overlay_visible && app.get_webview_window("overlay").is_some() {
+        let _ = app.emit_to("overlay", event, payload);
+    }
+    if let Some(main_win) = app.get_webview_window("main") {
+        let visible = main_win.is_visible().unwrap_or(false);
+        let minimized = main_win.is_minimized().unwrap_or(false);
+        if visible && !minimized {
+            let _ = app.emit_to("main", event, payload);
+        }
+    }
+}
+
+pub(crate) fn emit_latest_snapshot_to(app: &tauri::AppHandle, label: &str) {
+    if app.get_webview_window(label).is_none() {
+        return;
+    }
+    if let Some(store) = app.try_state::<SnapshotStore>() {
+        if let Ok(guard) = store.latest.read() {
+            let _ = app.emit_to(label, "t3-snapshot", &*guard);
+        }
+    }
 }
 
 pub(crate) fn ensure_shortcuts_registered(
@@ -490,7 +534,10 @@ async fn telemetry_loop(app: tauri::AppHandle) {
         // Diff state transitions for alerts & OS notifications
         let alerts = alert_tracker.diff(&snapshot, &settings);
         for alert in alerts {
-            let _ = app.emit("t3-alert", &alert);
+            if settings.enable_sound_cues {
+                sound::play_alert_cue(&alert.kind, settings.sound_volume);
+            }
+            emit_to_visible_windows(&app, "t3-alert", &alert, settings.overlay_visible);
             if settings.enable_os_notifications {
                 let (title, body) = match alert.kind.as_str() {
                     "attention" => (
@@ -510,7 +557,7 @@ async fn telemetry_loop(app: tauri::AppHandle) {
             }
         }
 
-        // Only update SnapshotStore, broadcast IPC events, and refresh tray tooltip when content changed
+        // Only update SnapshotStore, send targeted IPC events to visible windows, and refresh tray tooltip when content changed
         let changed = last_emitted_snapshot
             .as_ref()
             .is_none_or(|prev| !prev.same_content(&snapshot));
@@ -520,7 +567,7 @@ async fn telemetry_loop(app: tauri::AppHandle) {
                     *guard = snapshot.clone();
                 }
             }
-            let _ = app.emit("t3-snapshot", &snapshot);
+            emit_to_visible_windows(&app, "t3-snapshot", &snapshot, settings.overlay_visible);
             tray::update_tray_status(&app, &snapshot);
             last_emitted_snapshot = Some(snapshot);
         }
