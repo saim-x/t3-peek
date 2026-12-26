@@ -1,13 +1,14 @@
 use crate::remote_vm;
 use crate::settings::SettingsManager;
+use crate::sound;
 use crate::tray;
 use crate::types::{
-    DisplayMonitorInfo, EnvironmentSummary, MonitorSettings, MonitorSnapshot, RemoteTestResult,
-    RemoteVmConfig, TaskbarMetrics,
+    AvailableUpdateInfo, DisplayMonitorInfo, EnvironmentSummary, MonitorSettings, MonitorSnapshot,
+    RemoteTestResult, RemoteVmConfig, TaskbarMetrics,
 };
 use crate::window_manager;
 use std::sync::RwLock;
-use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
+use tauri::{AppHandle, Manager, State, WebviewWindow};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_opener::OpenerExt;
 
@@ -21,6 +22,11 @@ impl Default for SnapshotStore {
             latest: RwLock::new(MonitorSnapshot::default()),
         }
     }
+}
+
+#[derive(Default)]
+pub struct UpdateBannerState {
+    pub available: RwLock<Option<AvailableUpdateInfo>>,
 }
 
 #[tauri::command]
@@ -59,7 +65,10 @@ pub fn save_settings(
     }
     window_manager::apply_overlay_layout(&app, &saved);
     crate::ensure_shortcuts_registered(&app, &saved);
-    let _ = app.emit("t3-settings-changed", &saved);
+    crate::emit_to_existing_windows(&app, "t3-settings-changed", &saved);
+    if saved.overlay_visible && !current.overlay_visible {
+        crate::emit_latest_snapshot_to(&app, "overlay");
+    }
     Ok(saved)
 }
 
@@ -74,7 +83,10 @@ pub fn reset_settings(
     }
     window_manager::apply_overlay_layout(&app, &saved);
     crate::ensure_shortcuts_registered(&app, &saved);
-    let _ = app.emit("t3-settings-changed", &saved);
+    crate::emit_to_existing_windows(&app, "t3-settings-changed", &saved);
+    if saved.overlay_visible {
+        crate::emit_latest_snapshot_to(&app, "overlay");
+    }
     Ok(saved)
 }
 
@@ -121,7 +133,7 @@ pub fn drag_overlay(
     match saved {
         Ok(saved) => {
             window_manager::apply_overlay_layout(&app, &saved);
-            let _ = app.emit("t3-settings-changed", &saved);
+            crate::emit_to_existing_windows(&app, "t3-settings-changed", &saved);
             Ok(())
         }
         Err(error) => {
@@ -148,7 +160,7 @@ pub fn set_click_through_locked(
     if let Some(win) = app.get_webview_window("overlay") {
         window_manager::apply_overlay_window_flags(&win, &saved);
     }
-    let _ = app.emit("t3-settings-changed", &saved);
+    crate::emit_to_existing_windows(&app, "t3-settings-changed", &saved);
     Ok(saved)
 }
 
@@ -272,4 +284,26 @@ pub fn get_app_version(app: AppHandle) -> String {
 #[tauri::command]
 pub fn get_platform() -> String {
     std::env::consts::OS.to_string()
+}
+
+#[tauri::command]
+pub fn get_available_update(state: State<'_, UpdateBannerState>) -> Option<AvailableUpdateInfo> {
+    state.available.read().ok().and_then(|g| g.clone())
+}
+
+#[tauri::command]
+pub fn set_available_update(
+    app: AppHandle,
+    state: State<'_, UpdateBannerState>,
+    update: Option<AvailableUpdateInfo>,
+) {
+    if let Ok(mut guard) = state.available.write() {
+        *guard = update.clone();
+    }
+    crate::emit_to_existing_windows(&app, "t3-update-available", &update);
+}
+
+#[tauri::command]
+pub fn play_sound_cue(kind: String, volume: f32) {
+    sound::play_alert_cue(&kind, volume);
 }
