@@ -30,7 +30,7 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     let cleanup: (() => void) | undefined;
-    void init({ playSounds: false, checkUpdates: true }).then((fn) => {
+    void init({ checkUpdates: false }).then((fn) => {
       cleanup = fn;
     });
     return () => cleanup?.();
