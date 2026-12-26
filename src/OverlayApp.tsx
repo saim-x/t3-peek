@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { OverlayHud } from "@/components/overlay/OverlayHud";
+import { ensurePillFontLoaded, ensurePopoverFontsLoaded } from "@/lib/loadPillFont";
 import { syncOverlayDimensions } from "@/lib/tauri";
 import { getFloatingOffset } from "@/lib/utils";
 import { useMonitorStore } from "@/stores/monitor-store";
@@ -11,6 +12,7 @@ export const OverlayApp: React.FC = () => {
   const taskbarMetrics = useMonitorStore((s) => s.taskbarMetrics);
   const platform = useMonitorStore((s) => s.platform);
   const recentAlert = useMonitorStore((s) => s.recentAlert);
+  const hydrated = useMonitorStore((s) => s.hydrated);
   const init = useMonitorStore((s) => s.init);
   const updateSettings = useMonitorStore((s) => s.updateSettings);
 
@@ -35,17 +37,28 @@ export const OverlayApp: React.FC = () => {
 
   useEffect(() => {
     let cleanup: (() => void) | undefined;
-    void init({ playSounds: true }).then((fn) => {
+    void init({ checkUpdates: true }).then((fn) => {
       cleanup = fn;
     });
     return () => cleanup?.();
   }, [init]);
 
   useEffect(() => {
-    if (settings.clickThroughLocked && popoverOpen) {
+    if (!hydrated) return;
+    ensurePillFontLoaded(settings.pillFont);
+  }, [hydrated, settings.pillFont]);
+
+  useEffect(() => {
+    if (popoverOpen) {
+      ensurePopoverFontsLoaded();
+    }
+  }, [popoverOpen]);
+
+  useEffect(() => {
+    if ((!settings.overlayVisible || settings.clickThroughLocked) && popoverOpen) {
       setPopoverOpen(false);
     }
-  }, [settings.clickThroughLocked, popoverOpen]);
+  }, [settings.overlayVisible, settings.clickThroughLocked, popoverOpen]);
 
   useEffect(() => {
     if (!popoverOpen) return;
@@ -102,6 +115,7 @@ export const OverlayApp: React.FC = () => {
   );
 
   useLayoutEffect(() => {
+    if (!settings.overlayVisible) return;
     const el = containerRef.current;
     if (!el) return;
 
@@ -131,6 +145,7 @@ export const OverlayApp: React.FC = () => {
     ro.observe(el);
     return () => ro.disconnect();
   }, [
+    settings.overlayVisible,
     popoverOpen,
     padPx,
     settings.placementMode,
@@ -155,6 +170,10 @@ export const OverlayApp: React.FC = () => {
       placementMode: settings.placementMode === "taskbar" ? "floating" : "taskbar",
     });
   };
+
+  if (!settings.overlayVisible) {
+    return null;
+  }
 
   return (
     <div
