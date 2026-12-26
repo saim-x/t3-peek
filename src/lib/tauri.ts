@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   DEFAULT_SETTINGS,
   type AlertEvent,
+  type AvailableUpdateInfo,
   type DisplayMonitorInfo,
   type EnvironmentSummary,
   type MonitorSettings,
@@ -408,6 +409,26 @@ export async function getAppVersionIpc(): Promise<string> {
 export async function getPlatformIpc(): Promise<string> {
   if (!isTauriRuntime()) return "windows";
   return invoke<string>("get_platform");
+}
+
+export async function fetchAvailableUpdate(): Promise<AvailableUpdateInfo | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<AvailableUpdateInfo | null>("get_available_update");
+}
+
+export async function setAvailableUpdateIpc(
+  update: AvailableUpdateInfo | null,
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("set_available_update", { update });
+}
+
+export async function playSoundCueIpc(
+  kind: "completed" | "attention" | "failed",
+  volume: number,
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("play_sound_cue", { kind, volume });
 }
 
 export async function listenSnapshot(
